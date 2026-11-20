@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "coverage": "partial",
+  "accounts": [
+    {"key":"x:id:9007199254740993","platform":"x","platformUserId":"9007199254740993","handle":"artist_one","displayName":"雨 · C109(火)東イ01a","bio":"Illustration\n二日目 南t01ab / 🎨","avatarUrl":"https://pbs.twimg.com/profile_images/99/avatar_normal.jpg","profileUrl":"https://x.com/artist_one","firstSeenAt":"2026-01-01T00:00:00Z","lastSeenAt":"2026-11-12T00:00:00Z","sources":["manual","api"]},
+    {"key":"pixiv:id:42","platform":"pixiv","platformUserId":"42","handle":null,"displayName":"水彩画室","bio":"","avatarUrl":"https://i.pximg.net/user-profile/img/2026/01/01/00/00/00/123_50.jpg","profileUrl":"https://www.pixiv.net/users/42","firstSeenAt":"2026-01-01T00:00:00Z","lastSeenAt":"2026-11-12T00:00:00Z","sources":["api"]},
+    {"key":"x:id:43","platform":"x","platformUserId":"43","handle":null,"displayName":null,"profileUrl":"https://x.com/i/user/43","firstSeenAt":"2026-01-01T00:00:00Z","lastSeenAt":"2026-11-12T00:00:00Z","sources":["api"]}
+  ]
+}
