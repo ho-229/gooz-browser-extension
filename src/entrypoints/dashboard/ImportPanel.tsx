@@ -1,5 +1,6 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { browser } from 'wxt/browser';
 import { t } from '../../lib/i18n';
-import { useEffect, useState, type RefObject } from 'react';
 import { getImportSource } from '../../lib/source-tab';
 import { importPlatform, type Platform } from '../../lib/accounts';
 import Icon from './Icon';
@@ -7,53 +8,119 @@ import type { useFollowingImport } from './useFollowingImport';
 import ApiImportControls from './ApiImportControls';
 
 interface Props {
-  headingRef: RefObject<HTMLHeadingElement | null>;
   api: ReturnType<typeof useFollowingImport>;
   sourceTabId: number | undefined;
-  draft: string;
   disabled: boolean;
-  onDraft: (value: string) => void;
-  onImport: () => void;
+  count: number;
+  exported?: 'phone' | 'file';
+  onImport: (draft: string) => Promise<string | undefined>;
+  onSend: () => void;
+  onExport: () => void;
+}
+
+function useSource(tabId: number | undefined) {
+  const [connected, setConnected] = useState<Platform | null>(null);
+  useEffect(() => {
+    if (!tabId) return;
+    let active = true;
+    const refresh = async () => {
+      const tab = await getImportSource(tabId).catch(() => null);
+      if (active) setConnected(tab?.url ? importPlatform(tab.url) : null);
+    };
+    const changed = (id: number) => { if (id === tabId) void refresh(); };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    browser.tabs.onRemoved.addListener(changed);
+    browser.tabs.onUpdated.addListener(changed);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refresh);
+      browser.tabs.onRemoved.removeListener(changed);
+      browser.tabs.onUpdated.removeListener(changed);
+    };
+  }, [tabId]);
+  return connected;
+}
+
+function Step({ number, title, current, done, children }: {
+  number: number; title: string; current: boolean; done: boolean; children: ReactNode;
+}) {
+  return <li className="relative flex gap-3 pb-6 last:pb-0" aria-current={current ? 'step' : undefined}>
+    {number < 3 && <span className="absolute top-8 bottom-1 left-[13.5px] w-px bg-line" aria-hidden="true" />}
+    <span aria-hidden="true" className={`grid size-7 shrink-0 place-items-center rounded-full text-ui font-semibold [&_svg]:size-4 ${current ? 'bg-ink text-surface' : done ? 'bg-tonal text-ink' : 'bg-field text-muted'}`}>
+      {done ? <Icon name="check" /> : number}
+    </span>
+    <div className="min-w-0 flex-1">
+      <h3 className="m-0 flex min-h-7 items-center text-[15px] font-semibold">
+        {done && <span className="sr-only">{t('workflow.done')} </span>}{title}
+      </h3>
+      {children}
+    </div>
+  </li>;
+}
+
+const sites = [
+  { platform: 'x', name: 'X', url: 'https://x.com/home', label: 'import.openX' },
+  { platform: 'pixiv', name: 'Pixiv', url: 'https://www.pixiv.net/', label: 'import.openPixiv' },
+] as const;
+
+function ManualLinks({ disabled, onImport }: Pick<Props, 'disabled' | 'onImport'>) {
+  const links = useRef<HTMLDetailsElement>(null);
+  const [draft, setDraft] = useState('');
+  async function add() {
+    const rejected = await onImport(draft);
+    if (rejected === undefined) return;
+    setDraft(rejected);
+    if (!rejected && links.current) {
+      links.current.open = false;
+      links.current.querySelector('summary')?.focus();
+    }
+  }
+  return <details ref={links} className="disclosure">
+    <summary>{t('import.links')}<Icon name="chevron-right" /></summary>
+    <p className="step-note" id="links-help">{t('import.linksHint')}</p>
+    <textarea className="my-2 block max-h-[280px] min-h-[88px] w-full resize-y rounded-control border border-line bg-field p-3 text-ui leading-[1.6] text-ink"
+      aria-label={t('import.links')} aria-describedby="links-help" rows={3} value={draft} onChange={event => setDraft(event.target.value)}
+      placeholder={'https://x.com/username\nhttps://www.pixiv.net/users/12345'} spellCheck={false} disabled={disabled} />
+    <button className="button secondary w-full" disabled={disabled || !draft.trim()} onClick={() => void add()}>{t('import.addLinks')}</button>
+  </details>;
 }
 
 export default function ImportPanel(props: Props) {
-  const [source, setSource] = useState('');
-  const [connected, setConnected] = useState<Platform | null>(null);
-  const platform = props.api.running ? props.api.platform : connected;
+  const { api, count, disabled, exported } = props;
+  const connected = useSource(props.sourceTabId);
+  const platform = api.running ? api.platform : connected;
   const label = platform === 'x' ? 'X' : 'Pixiv';
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = () => getImportSource(props.sourceTabId).then(tab => {
-      if (!cancelled && tab.url) {
-        const url = new URL(tab.url);
-        setSource(url.hostname + url.pathname);
-        setConnected(importPlatform(tab.url));
-      }
-    }).catch(() => { if (!cancelled) { setSource(''); setConnected(null); } });
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => { cancelled = true; window.removeEventListener('focus', refresh); };
-  }, [props.sourceTabId]);
+  const saved = count > 0 && (api.completed || api.phase === 'manual' || (api.phase === 'idle' && (!platform || !!exported)));
+  const current = saved ? (exported ? null : 3) : platform ? 2 : 1;
 
-  return <aside id="account-import" className="panel max-h-full self-start overflow-y-auto p-5 text-ink [scrollbar-width:thin] compact:hidden compact:group-data-[import-open=true]:block" aria-labelledby="import-heading">
-    <h2 ref={props.headingRef} tabIndex={-1} id="import-heading" className="mt-0 mb-5 text-[18px] font-semibold">{t('dashboard.importFollowing')}</h2>
-    <section className="min-w-0" aria-labelledby="api-heading">
-      <h3 className="m-0 text-body font-medium" id="api-heading">{t('import.website')}</h3>
-      <div className="my-3 grid grid-cols-2 gap-2"><a className="button secondary px-2.5 text-center whitespace-normal" href="https://x.com/home" target="_blank" rel="noreferrer">{t('import.openX')}<Icon name="external-link" /></a><a className="button secondary px-2.5 text-center whitespace-normal" href="https://www.pixiv.net/" target="_blank" rel="noreferrer">{t('import.openPixiv')}<Icon name="external-link" /></a></div>
-      <p className="my-2 text-caption leading-[1.6] text-muted">{t('import.profileHint')}</p>
-      {platform ? <>
-        <div className="mt-2 mb-3"><p className="my-1 flex items-center gap-1.5 text-ui leading-[1.6] text-muted [&_svg]:size-3.5"><Icon name="check" />{connected === platform ? t('import.connected', label) : t('import.disconnected')}</p>{connected === platform && <p className="my-1 text-caption leading-[1.6] wrap-anywhere text-muted">{source}</p>}</div>
-        <ApiImportControls api={props.api} platform={platform} disabled={props.disabled} />
-      </> : <>
-        <ol className="my-3 pl-5 text-ui leading-[1.6] text-muted [&_li+li]:mt-1"><li>{t('import.signIn')}</li><li>{t('import.connectHint')}</li></ol>
-        <p className="my-2 flex items-center gap-2 rounded-control bg-field p-3 text-ui leading-[1.6] text-muted"><Icon name="users" />{t('import.waiting')}</p>
-      </>}
-    </section>
-    <section className="mt-4 min-w-0 border-0 border-t border-solid border-line pt-4" aria-labelledby="manual-heading">
-      <h3 className="m-0 text-body font-medium" id="manual-heading"><label htmlFor="profile-links">{t('import.links')}</label></h3>
-      <p className="my-2 text-ui leading-[1.6] text-muted" id="links-help">{t('import.linksHint')}</p>
-      <textarea className="my-3 block max-h-[280px] min-h-[88px] w-full resize-y rounded-control border border-line bg-field p-3 text-ui leading-[1.6] text-ink" id="profile-links" aria-describedby="links-help" rows={3} value={props.draft} onChange={event => props.onDraft(event.target.value)} placeholder={'https://x.com/username\nhttps://www.pixiv.net/users/12345'} spellCheck={false} disabled={props.disabled} />
-      <button className="button secondary" disabled={props.disabled || !props.draft.trim()} onClick={props.onImport}>{t('import.addLinks')}</button>
-    </section>
+  return <aside id="account-import" className="panel max-h-full self-start overflow-y-auto p-5 text-ink [scrollbar-width:thin] group-data-[empty=true]:p-6 compact:hidden compact:group-data-[import-open=true]:block phone:p-4" aria-labelledby="import-heading">
+    <h2 id="import-heading" className="mt-0 mb-5 text-[18px] font-semibold">{t('workflow.title')}</h2>
+    <ol className="m-0 list-none p-0">
+      <Step number={1} title={t('workflow.connect')} current={current === 1} done={!!connected}>
+        <div className="my-2 grid grid-cols-2 gap-2">
+          {sites.map(site => connected === site.platform
+            ? <span key={site.platform} className="button bg-field px-2 text-center whitespace-normal"><Icon name="check" />{t('import.connected', site.name)}</span>
+            : <a key={site.platform} className="button secondary px-2 text-center whitespace-normal" href={site.url} target="_blank" rel="noreferrer">{t(site.label)}<Icon name="external-link" /></a>)}
+        </div>
+        <p className="step-note">{api.running ? (connected ? t('workflow.keepOpen', label) : t('import.disconnected'))
+          : connected ? t('workflow.switch', connected === 'x' ? 'Pixiv' : 'X') : t(saved ? 'workflow.reconnect' : 'import.connectHint')}</p>
+      </Step>
+      <Step number={2} title={t('dashboard.importFollowing')} current={current === 2} done={saved}>
+        {!platform && !count && !api.status && <p className="step-note">{t('workflow.waiting')}</p>}
+        {saved && !api.status && <p className="step-note">{t('workflow.saved', count)}</p>}
+        <ApiImportControls api={api} platform={platform} disabled={disabled} current={current === 2} />
+        <ManualLinks disabled={disabled} onImport={props.onImport} />
+      </Step>
+      <Step number={3} title={t('workflow.export')} current={current === 3} done={!!exported && !api.running}>
+        <p role="status" className="step-note">{api.running ? t('workflow.afterImport')
+          : exported === 'phone' ? t('workflow.sent') : exported === 'file' ? t('workflow.download')
+          : count ? t('workflow.exportAll', count) : t('workflow.exportHint')}</p>
+        {count > 0 && !api.running && <div className="mt-3 grid gap-1">
+          <button className={`button whitespace-normal ${current === 3 ? 'primary' : 'secondary'}`} disabled={disabled} onClick={props.onSend}><Icon name="phone" />{t('dashboard.sendToPhone')}</button>
+          <button className="link-button flex items-center justify-center gap-2 [&_svg]:size-4" disabled={disabled} onClick={props.onExport}><Icon name="download" />{t('workflow.json')}</button>
+        </div>}
+      </Step>
+    </ol>
   </aside>;
 }

@@ -30,6 +30,8 @@ export interface XApiProgress {
   pinIssue?: XPinIssue;
 }
 export interface XApiOutcome { reason: 'stopped' | 'end' | 'empty' | 'stalled' | 'rate-limit'; progress: XApiProgress }
+/** Sync resumes unfinished work and starts a fresh scan after the last page. */
+export type ImportMode = 'resume' | 'sync' | 'restart';
 
 const messages = {
   source: 'import.xSource',
@@ -72,7 +74,7 @@ function waitUntil(time: number, signal: AbortSignal): Promise<void> {
 
 /** One page at a time; closing the manager stops the loop. Checkpoints survive reopening. */
 export async function importXFollowing(tabId: number | undefined, signal: AbortSignal,
-  onProgress: (progress: XApiProgress) => void, restart = false): Promise<XApiOutcome> {
+  onProgress: (progress: XApiProgress) => void, mode: ImportMode = 'resume'): Promise<XApiOutcome> {
   return navigator.locks.request('gooz:following-import', { ifAvailable: true }, async lock => {
     if (!lock) throw new Error(t('import.locked'));
     const source = await getXSource(tabId);
@@ -95,6 +97,7 @@ export async function importXFollowing(tabId: number | undefined, signal: AbortS
     const raw = (await browser.storage.local.get(key))[key];
     if (raw !== undefined && !isJob(raw, session.ownerId)) throw new Error(t('import.xProgress'));
     let stored: XApiJob | undefined = raw;
+    const restart = mode === 'restart' || (mode === 'sync' && stored?.complete);
     if (stored?.pinIssue?.code === 'metadata') stored = { ...stored, pinIssue: undefined };
     // The removed REST endpoint returned 404 immediately. Its backoff must not suppress
     // the new GraphQL reader. Preserve actual quota/auth/network backoffs.

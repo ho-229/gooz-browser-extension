@@ -4,7 +4,7 @@ import { mergeAccounts, type FollowedAccount } from './accounts';
 import { getPixivSource } from './source-tab';
 import { ACCOUNTS_STORAGE_KEY, readAccounts } from './storage';
 import { pixivApiPage, type PixivApiReply, type PixivScope } from './pixiv-api-page';
-import type { XApiProgress, XApiOutcome } from './x-api-import';
+import type { ImportMode, XApiProgress, XApiOutcome } from './x-api-import';
 
 export const PIXIV_API_JOB_PREFIX = 'gooz:pixiv-api:v1:';
 export interface PixivApiJob {
@@ -48,7 +48,7 @@ function waitUntil(time: number, signal: AbortSignal): Promise<void> {
   });
 }
 export async function importPixivFollowing(tabId: number | undefined, signal: AbortSignal,
-  onProgress: (progress: PixivApiProgress) => void, restart = false): Promise<PixivApiOutcome> {
+  onProgress: (progress: PixivApiProgress) => void, mode: ImportMode = 'resume'): Promise<PixivApiOutcome> {
   return navigator.locks.request('gooz:following-import', { ifAvailable: true }, async lock => {
     if (!lock) throw new Error(t('import.locked'));
     await getPixivSource(tabId);
@@ -67,6 +67,7 @@ export async function importPixivFollowing(tabId: number | undefined, signal: Ab
     const key = PIXIV_API_JOB_PREFIX + session.ownerId;
     const stored = (await browser.storage.local.get(key))[key];
     if (stored !== undefined && !isJob(stored, session.ownerId)) throw new Error(t('import.pixivProgress'));
+    const restart = mode === 'restart' || (mode === 'sync' && stored?.complete);
     let job: PixivApiJob = !restart && stored ? stored : { version: 1, ownerId: session.ownerId, scope: 'show', offset: 0,
       seenIds: [], scopeIds: [], pages: 0, added: 0, nextRequestAt: stored?.nextRequestAt ?? 0, complete: false, incomplete: false };
     let lastPageCount: number | null = null;

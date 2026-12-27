@@ -1,69 +1,83 @@
-import type { MessageKey } from '../../lib/messages';
-import { t } from '../../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../../lib/i18n';
 import { importXFollowing, type XApiProgress, type XApiOutcome } from '../../lib/x-api-import';
 import { importPixivFollowing, type PixivApiProgress } from '../../lib/pixiv-api-import';
 import type { Platform } from '../../lib/accounts';
-import { useLanguage } from './useLanguage';
 import { notify } from '../../lib/notify';
 import { pinNotice } from '../../lib/pin-notice';
 
-const outcomeText: Record<XApiOutcome['reason'], MessageKey> = {
+const outcomeText = {
   stopped: 'import.paused',
   end: 'import.complete',
   empty: 'import.empty',
   stalled: 'import.stalled',
   'rate-limit': 'import.limited',
-};
+  incomplete: 'import.incomplete',
+} as const;
+
+type Progress = XApiProgress | PixivApiProgress;
+type Phase = 'idle' | 'manual' | 'running' | 'stopping' | 'failed' | 'incomplete' | XApiOutcome['reason'];
+
+function progressText(phase: Phase, label: string, progress: Progress | null, error: string) {
+  if (phase === 'idle' || phase === 'manual') return '';
+  if (phase === 'failed') return error;
+  if (phase === 'stopping') return t('import.pausing');
+  if (phase !== 'running') return t(outcomeText[phase]);
+  if (!progress) return t('import.connecting', label);
+  if (progress.phase === 'fetching' || progress.waitUntil <= Date.now()) return t('import.importing');
+  const time = new Date(progress.waitUntil).toLocaleTimeString();
+  return progress.phase === 'rate-limit' ? t('import.rateLimited', label, time) : t('import.resuming', time);
+}
 
 export function useFollowingImport(sourceTabId: number | undefined) {
-  const language = useLanguage();
   const controller = useRef<AbortController | null>(null);
-  const mounted = useRef(true);
-  const [running, setRunning] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [progress, setProgress] = useState<(XApiProgress & Partial<Pick<PixivApiProgress, 'scope' | 'incomplete'>>) | null>(null);
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [platform, setPlatform] = useState<Platform>('x');
-  const [status, setStatus] = useState('');
-  useEffect(() => { setStatus(''); }, [language]);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; controller.current?.abort(); };
+  const [error, setError] = useState('');
+  const running = phase === 'running' || phase === 'stopping';
+  const completed = phase === 'end' || phase === 'incomplete';
+  const status = progressText(phase, platform === 'x' ? 'X' : 'Pixiv', progress, error);
+  useEffect(() => () => {
+    controller.current?.abort();
+    controller.current = null;
   }, []);
-  async function start(target: Platform, restart = false) {
+
+  async function start(target: Platform, mode: 'sync' | 'restart' = 'sync') {
     if (controller.current) return;
-    const current = new AbortController(); controller.current = current;
-    const label = target === 'x' ? 'X' : 'Pixiv';
-    setPlatform(target); setRunning(true); setStopping(false); setProgress(null); setStatus(t('import.connecting', label));
+    const current = new AbortController();
+    controller.current = current;
+    setPlatform(target);
+    setPhase('running');
+    setProgress(null);
+    const importer = target === 'x' ? importXFollowing : importPixivFollowing;
     try {
-      const importer = target === 'x' ? importXFollowing : importPixivFollowing;
       const result = await importer(sourceTabId, current.signal, value => {
-        if (!mounted.current) return;
-        setProgress(value);
-        if (current.signal.aborted) return;
-        const time = new Date(value.waitUntil).toLocaleTimeString();
-        setStatus(value.phase === 'fetching' ? t('import.importing')
-          : value.phase === 'rate-limit' ? t('import.rateLimited', label, time)
-          : value.waitUntil > Date.now() ? t('import.resuming', time) : t('import.importing'));
-      }, restart);
-      const outcome = target === 'pixiv' && result.reason === 'end'
-        ? ('incomplete' in result.progress && result.progress.incomplete
-          ? t('import.incomplete')
-          : t('import.complete'))
-        : t(outcomeText[result.reason]);
-      if (mounted.current) setStatus(outcome);
-      void notify([outcome, pinNotice(result.progress.pinIssue)].filter(Boolean).join(' '));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : t('import.interrupted');
-      if (mounted.current) setStatus(t('import.paused'));
+        if (controller.current === current) setProgress(value);
+      }, mode);
+      if (controller.current !== current) return;
+      const outcome = result.reason !== 'end' ? result.reason
+        : 'incomplete' in result.progress && result.progress.incomplete ? 'incomplete'
+        : result.progress.count === 0 ? 'empty' : 'end';
+      setPhase(outcome);
+      void notify([t(outcomeText[outcome]), pinNotice(result.progress.pinIssue)].filter(Boolean).join(' '));
+    } catch (reason) {
+      if (controller.current !== current) return;
+      const message = reason instanceof Error ? reason.message : t('import.interrupted');
+      setError(message);
+      setPhase('failed');
       void notify(message);
     } finally {
-      controller.current = null;
-      if (mounted.current) { setRunning(false); setStopping(false); }
+      if (controller.current === current) controller.current = null;
     }
   }
   function stop() {
-    setStopping(true); setStatus(t('import.pausing')); controller.current?.abort();
+    setPhase('stopping');
+    controller.current?.abort();
   }
-  return { running, stopping, progress, status, platform, start, stop };
+  function addedLinks() {
+    setPhase('manual');
+    setProgress(null);
+  }
+  return { phase, running, completed, progress, status, platform, start, stop, addedLinks };
 }

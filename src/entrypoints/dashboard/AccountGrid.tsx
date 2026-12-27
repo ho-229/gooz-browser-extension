@@ -5,14 +5,12 @@ import AccountAvatar from './AccountAvatar';
 
 interface Props {
   accounts: FollowedAccount[];
-  total: number;
   busy: boolean;
   ready: boolean;
   onRemove: (account: FollowedAccount) => void;
-  onAdd: () => void;
 }
 
-export default function AccountGrid({ accounts, total, busy, ready, onRemove, onAdd }: Props) {
+export default function AccountGrid({ accounts, busy, ready, onRemove }: Props) {
   return <div className="h-full" aria-busy={busy}>
     {accounts.length > 0 ? <ul className="m-0 grid list-none auto-rows-(--card-height) grid-cols-[repeat(auto-fill,minmax(min(100%,var(--card-width)),1fr))] content-start gap-(--grid-gap) p-0" aria-label={t('dashboard.saved')}>
       {accounts.map(account => {
@@ -34,10 +32,9 @@ export default function AccountGrid({ accounts, total, busy, ready, onRemove, on
         </li>;
       })}
     </ul> : <div className="flex h-full flex-col items-center justify-center p-3 text-center">
-      <span className="mb-4 grid size-12 place-items-center rounded-control bg-field [&_svg]:size-6"><Icon name={total ? 'search' : 'users'} /></span>
-      <h2 className="m-0 text-[16px] font-medium">{!ready ? (busy ? t('dashboard.loading') : t('dashboard.loadFailed')) : total ? t('dashboard.noMatches') : t('dashboard.empty')}</h2>
-      <p className="mt-2 mb-4 text-ui text-muted">{!ready ? t('dashboard.checkStatus') : total ? t('dashboard.refineSearch') : t('dashboard.importHint')}</p>
-      {ready && !total && <button className="button primary" onClick={onAdd}>{t('dashboard.importFollowing')}</button>}
+      <span className="mb-4 grid size-12 place-items-center rounded-control bg-field [&_svg]:size-6"><Icon name="search" /></span>
+      <h2 className="m-0 text-[16px] font-medium">{!ready ? (busy ? t('dashboard.loading') : t('dashboard.loadFailed')) : t('dashboard.noMatches')}</h2>
+      <p className="mt-2 mb-4 text-ui text-muted">{!ready ? t('dashboard.checkStatus') : t('dashboard.refineSearch')}</p>
     </div>}
   </div>;
 }

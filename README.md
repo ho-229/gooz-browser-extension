@@ -4,11 +4,11 @@ Import the accounts you follow on X and Pixiv into gooz for Android. The extensi
 
 ## Import a following list
 
-1. Open a signed-in X or Pixiv tab and click the gooz toolbar icon. The dashboard recognizes the site. You can also paste individual profile links into the dashboard.
-2. Start the import. The extension follows X's pagination cursor and reads public and private Pixiv follows separately. It saves progress after each page, so you can pause and resume. If you close the source tab or navigate to another site, click the toolbar icon on X or Pixiv again to reconnect.
-3. Connect both devices to the same Wi-Fi. On Android, open **Settings → Your data → Receive following list**. In the extension, choose **Send to phone**. Find the phone or enter the address on its receive screen. The first connection requires the eight-digit pairing code. Review and save the list on the phone to see the result in the extension.
+1. **Choose a source.** Sign in to X or Pixiv and click the gooz toolbar icon on that tab. Keep the tab open during import. To switch sources, click the same icon on the other site's tab.
+2. **Import following.** Choose **Import from X** or **Import from Pixiv** on the dashboard. The extension resumes unfinished imports and starts a fresh scan if the last import finished. You can also use **Paste profile links** without connecting a site.
+3. **Export your list.** Choose **Send to phone** or **Download JSON**. Both options include all saved accounts across platforms and pages, even with filters applied. You can export an existing list without reconnecting.
 
-To transfer a file, export JSON from **Settings → Your data** in the extension and import it on the phone. Both file export and direct transfer include the entire list, even when the dashboard shows a filtered list or a single page. [LAN transfer and troubleshooting](docs/lan-transfer.md)
+For direct transfer, connect both devices to the same Wi-Fi. In gooz on Android, open **Settings → Your data → Receive following list**. Click **Send to phone** in the extension to find the receiver automatically. Choose the phone if several appear. Enter the eight-digit code only when prompted, then send the list. Review and save it on the phone. [LAN transfer and troubleshooting](docs/lan-transfer.md)
 
 ## How imports merge
 

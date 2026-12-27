@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ tabs: { get: vi.fn() }, scripting: { executeScript: vi.fn() }, storage: { local: { get: vi.fn(), set: vi.fn() } } }));
 vi.mock('wxt/browser', () => ({ browser: api }));
 import { importPixivFollowing, PIXIV_API_JOB_PREFIX, type PixivApiJob } from '../src/lib/pixiv-api-import';
-import { importXFollowing } from '../src/lib/x-api-import';
+import { importXFollowing, type ImportMode } from '../src/lib/x-api-import';
 import type { PixivApiReply, PixivScope } from '../src/lib/pixiv-api-page';
 import { EMPTY_STORE, mergeAccounts, parseProfile, type AccountStore } from '../src/lib/accounts';
 import { ACCOUNTS_STORAGE_KEY } from '../src/lib/storage';
@@ -15,7 +15,7 @@ const job = () => stored[PIXIV_API_JOB_PREFIX + owner] as PixivApiJob;
 const accounts = () => (stored[ACCOUNTS_STORAGE_KEY] as AccountStore).accounts;
 const page = (scope: PixivScope, offset: number, length: number, total: number, start = offset): PixivApiReply => ({ kind: 'page', ownerId: owner, scope, offset, total,
   users: Array.from({ length }, (_, i) => ({ id: String(start + i + 1), name: `画师 ${start + i + 1}` })) });
-const run = (signal = new AbortController().signal, restart = false) => importPixivFollowing(42, signal, vi.fn(), restart);
+const run = (signal = new AbortController().signal, mode: ImportMode = 'resume') => importPixivFollowing(42, signal, vi.fn(), mode);
 beforeEach(() => {
   vi.resetAllMocks(); vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-04T12:00:00Z'));
   owner = '10001'; locks.clear(); stored = { [ACCOUNTS_STORAGE_KEY]: structuredClone(EMPTY_STORE) };
@@ -36,7 +36,7 @@ describe('Pixiv import paging and recovery', () => {
     for (const bio of ['COMITIA150 参加', undefined, '']) {
       nextPage.mockResolvedValueOnce({ kind: 'page', ownerId: owner, scope: 'show', offset: 0, total: 1, users: [{ id: '99', name: '画师', ...(bio !== undefined ? { bio } : {}) }] })
         .mockResolvedValueOnce(page('hide', 0, 0, 0));
-      await run(undefined, true);
+      await run(undefined, 'restart');
       expect(accounts()[0]?.bio).toBe(bio === undefined ? 'COMITIA150 参加' : bio);
     }
     expect(accounts()).toHaveLength(1);
@@ -74,7 +74,7 @@ describe('Pixiv import paging and recovery', () => {
     expect((await run(stop.signal)).reason).toBe('stopped');
     expect(job()).toMatchObject({ scope: 'hide', offset: 0, complete: false });
     nextPage.mockResolvedValueOnce(page('hide', 0, 1, 1, 1));
-    expect((await run()).reason).toBe('end'); expect(accounts()).toHaveLength(2);
+    expect((await run(undefined, 'sync')).reason).toBe('end'); expect(accounts()).toHaveLength(2);
     expect(nextPage.mock.calls[1]?.slice(2)).toEqual(['hide', 0]);
   });
   it('does not skip a page when storage fails', async () => {
@@ -92,7 +92,7 @@ describe('Pixiv import paging and recovery', () => {
     await importPixivFollowing(42, stop.signal, value => { if (value.phase === 'rate-limit') stop.abort(); });
     expect(job().nextRequestAt).toBe(until);
     nextPage.mockResolvedValueOnce(page('show', 0, 0, 0)).mockResolvedValueOnce(page('hide', 0, 0, 0));
-    const pending = run(undefined, true);
+    const pending = run(undefined, 'restart');
     await vi.advanceTimersByTimeAsync(1999); expect(nextPage).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1); expect((await pending).reason).toBe('end');
     expect(nextPage.mock.calls[1]?.slice(2)).toEqual(['show', 0]);
@@ -124,10 +124,11 @@ describe('Pixiv import paging and recovery', () => {
     expect(mergeAccounts(accounts(), [manual])[0]?.displayName).toBe('画师 1');
     expect(mergeAccounts(accounts(), [{ ...manual, displayName: '新名字' }])[0]?.displayName).toBe('新名字');
   });
-  it('requires restart after completion and deduplicates a fresh scan', async () => {
+  it('sync refreshes a completed import and deduplicates a fresh scan', async () => {
     nextPage.mockImplementation(async (_cmd, _owner, scope, offset) => page(scope, offset, 1, 1));
     await run(); await run(); expect(nextPage).toHaveBeenCalledTimes(2);
-    expect((await run(undefined, true)).progress.added).toBe(0); expect(accounts()).toHaveLength(1);
+    expect((await run(undefined, 'sync')).progress.added).toBe(0); expect(accounts()).toHaveLength(1);
+    expect(nextPage).toHaveBeenCalledTimes(4);
   });
   it('shares one import lock between X and Pixiv', async () => {
     locks.add('gooz:following-import');

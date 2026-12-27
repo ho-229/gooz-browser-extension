@@ -54,7 +54,7 @@ describe('X API import pacing, checkpoints and identity', () => {
     expect(nextPage).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(900001);
     nextPage.mockResolvedValueOnce(page(0, 4, null));
-    const fresh = await importXFollowing(42, new AbortController().signal, vi.fn(), true);
+    const fresh = await importXFollowing(42, new AbortController().signal, vi.fn(), 'restart');
     expect(fresh.progress.pinIssue).toBeUndefined();
     expect(accounts()).toHaveLength(4);
   });
@@ -64,7 +64,7 @@ describe('X API import pacing, checkpoints and identity', () => {
     nextPage.mockResolvedValueOnce({ ...first, pinIssue: { code: 'unavailable', status: 404 }, pinRetryAt: Date.now() + 900000 });
     await importXFollowing(42, new AbortController().signal, vi.fn());
     nextPage.mockResolvedValueOnce({ ...first, users: [{ id: '1', handle: 'artist', pinnedPosts: [{ id: '7', text: 'C109' }] }] });
-    const result = await importXFollowing(42, new AbortController().signal, vi.fn(), true);
+    const result = await importXFollowing(42, new AbortController().signal, vi.fn(), 'restart');
     expect(nextPage.mock.calls[1]?.[3]).toBe(true);
     expect(result.progress.pinIssue).toBeUndefined();
     expect(accounts()[0]?.pinnedPosts).toEqual([{ id: '7', text: 'C109' }]);
@@ -75,13 +75,13 @@ describe('X API import pacing, checkpoints and identity', () => {
     nextPage.mockResolvedValueOnce({ ...first, pinIssue: { code: 'rate-limit', status: 429 }, pinRetryAt: Date.now() + 900000 });
     await importXFollowing(42, new AbortController().signal, vi.fn());
     nextPage.mockResolvedValueOnce(first);
-    await importXFollowing(42, new AbortController().signal, vi.fn(), true);
+    await importXFollowing(42, new AbortController().signal, vi.fn(), 'restart');
     expect(nextPage.mock.calls[1]?.[3]).toBe(false);
   });
   it('saves biographies with each page and clears obsolete text on a later scan', async () => {
     for (const bio of ['C105 東A-01a', undefined, '']) {
       nextPage.mockResolvedValueOnce({ kind: 'page', ownerId: owner, users: [{ id: '99', handle: 'artist', ...(bio !== undefined ? { bio } : {}) }], nextCursor: null, waitUntil: 0 });
-      await importXFollowing(42, new AbortController().signal, vi.fn(), true);
+      await importXFollowing(42, new AbortController().signal, vi.fn(), 'restart');
       expect(accounts()[0]?.bio).toBe(bio === undefined ? 'C105 東A-01a' : bio);
     }
     expect(accounts()).toHaveLength(1);
@@ -91,9 +91,9 @@ describe('X API import pacing, checkpoints and identity', () => {
     nextPage.mockResolvedValueOnce(namedPage('旧昵称'));
     await importXFollowing(42, new AbortController().signal, vi.fn());
     nextPage.mockResolvedValueOnce(namedPage('新昵称'));
-    await importXFollowing(42, new AbortController().signal, vi.fn(), true);
+    await importXFollowing(42, new AbortController().signal, vi.fn(), 'restart');
     nextPage.mockResolvedValueOnce(namedPage());
-    await importXFollowing(42, new AbortController().signal, vi.fn(), true);
+    await importXFollowing(42, new AbortController().signal, vi.fn(), 'restart');
     expect(accounts()).toHaveLength(1);
     expect(accounts()[0]).toMatchObject({ key: 'x:id:99', displayName: '新昵称', handle: 'artist' });
   });
@@ -128,7 +128,7 @@ describe('X API import pacing, checkpoints and identity', () => {
     expect(accounts()).toHaveLength(100); expect(job().cursor).toBe('100');
     nextPage.mockResolvedValueOnce(page(100, 1, null));
     const pausedAt = Date.now();
-    const resumed = importXFollowing(42, new AbortController().signal, vi.fn());
+    const resumed = importXFollowing(42, new AbortController().signal, vi.fn(), 'sync');
     expect((await resumed).reason).toBe('end'); expect(nextPage.mock.calls[1]?.[2]).toBe('100'); expect(accounts()).toHaveLength(101);
     expect(Date.now()).toBe(pausedAt);
   });
@@ -138,7 +138,7 @@ describe('X API import pacing, checkpoints and identity', () => {
     const first = importXFollowing(42, stop.signal, value => { if (value.phase === 'rate-limit') stop.abort(); });
     expect((await first).reason).toBe('stopped'); expect(job().nextRequestAt).toBe(until);
     const stopAgain = new AbortController();
-    const second = importXFollowing(42, stopAgain.signal, vi.fn(), true);
+    const second = importXFollowing(42, stopAgain.signal, vi.fn(), 'restart');
     await vi.advanceTimersByTimeAsync(1000); stopAgain.abort();
     expect((await second).reason).toBe('stopped'); expect(nextPage).toHaveBeenCalledTimes(1);
     expect(job().nextRequestAt).toBe(until);
@@ -245,12 +245,12 @@ describe('X API import pacing, checkpoints and identity', () => {
     const resumed = importXFollowing(42, new AbortController().signal, vi.fn());
     await vi.runAllTimersAsync(); expect((await resumed).reason).toBe('stalled'); expect(job().complete).toBe(false);
   });
-  it('requires an explicit restart after the last page and deduplicates the new scan', async () => {
+  it('sync refreshes a completed import and deduplicates the new scan', async () => {
     nextPage.mockResolvedValue(page(0, 2, null));
     await importXFollowing(42, new AbortController().signal, vi.fn());
     await importXFollowing(42, new AbortController().signal, vi.fn());
     expect(nextPage).toHaveBeenCalledTimes(1);
-    const result = importXFollowing(42, new AbortController().signal, vi.fn(), true);
+    const result = importXFollowing(42, new AbortController().signal, vi.fn(), 'sync');
     await vi.runAllTimersAsync(); expect((await result).reason).toBe('end');
     expect(nextPage).toHaveBeenCalledTimes(2); expect(accounts()).toHaveLength(2); expect(job().added).toBe(0);
   });

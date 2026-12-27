@@ -1,126 +1,220 @@
-import { notify } from '../../lib/notify';
-import { t } from '../../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
-import { discoverPhones, normalizePhoneAddress, PhoneConnection, type DiscoveredPhone, type PhonePair } from '../../lib/lan-transfer';
-import { allowPhoneNetwork } from '../../lib/lan-permissions';
+import { notify } from '../../lib/notify';
+import { t } from '../../lib/i18n';
+import {
+  discoverPhones, findReceivers, normalizePhoneAddress, PairingRequired, PhoneConnection,
+  type DiscoveredPhone, type PhonePair, type Receiver,
+} from '../../lib/lan-transfer';
+import { allowPhoneNetwork, requestDiscoveryAccess } from '../../lib/lan-permissions';
 import { readAccounts } from '../../lib/storage';
+import Icon from './Icon';
 
 const PAIR_KEY = 'gooz:phone:v1';
 
-export default function PhoneTransfer({ onClose }: { onClose: () => void }) {
+async function readPair(): Promise<PhonePair | null> {
+  const pair = (await browser.storage.local.get(PAIR_KEY))[PAIR_KEY] as PhonePair | undefined;
+  if (!pair || typeof pair.deviceId !== 'string' || typeof pair.clientId !== 'string' || typeof pair.secret !== 'string') return null;
+  try {
+    if (atob(pair.secret).length !== 32) return null;
+    return { ...pair, address: normalizePhoneAddress(pair.address) };
+  } catch { return null; }
+}
+
+type Phase = 'search' | 'choose' | 'manual' | 'check' | 'ready' | 'sending' | 'done';
+
+interface Props {
+  access: Promise<string | null>;
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+export default function PhoneTransfer({ access, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const discovery = useRef<AbortController | null>(null);
   const [saved, setSaved] = useState<PhonePair | null>(null);
+  const [phones, setPhones] = useState<DiscoveredPhone[]>([]);
+  const [receiver, setReceiver] = useState<Receiver | null>(null);
+  const [phase, setPhase] = useState<Phase>('search');
   const [address, setAddress] = useState('');
   const [code, setCode] = useState('');
-  const [ready, setReady] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState({ text: '', error: false });
-  function setMessage(text: string) { setFeedback({ text, error: false }); }
-  function showError(text: string) { setFeedback({ text, error: true }); }
-  function finish(text: string) { setMessage(text); void notify(text); }
-  const [searching, setSearching] = useState(false);
-  const [phones, setPhones] = useState<DiscoveredPhone[]>([]);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  function begin(next: Phase) {
+    controller.current?.abort();
+    controller.current = new AbortController();
+    setError('');
+    setMessage('');
+    setPhase(next);
+    return controller.current.signal;
+  }
+
   useEffect(() => {
     dialog.current?.showModal();
-    let active = true;
-    browser.storage.local.get(PAIR_KEY).then(data => {
-      const pair = data[PAIR_KEY] as PhonePair | undefined;
-      if (active && pair && typeof pair.address === 'string' && typeof pair.deviceId === 'string' && typeof pair.clientId === 'string' && typeof pair.secret === 'string') { setSaved(pair); setAddress(pair.address.replace(/^http:\/\//, '')); }
-    }).catch(() => { if (active) showError(t('transfer.pairReadFailed')); }).finally(() => { if (active) setReady(true); });
-    return () => { active = false; controller.current?.abort(); discovery.current?.abort(); };
-  }, []);
+    void search(access, true);
+    return () => controller.current?.abort();
+  }, [access]);
+
+  async function search(permission: Promise<string | null>, initial = false) {
+    const signal = begin('search');
+    setReceiver(null);
+    setCode('');
+    try {
+      const [denied, pair] = await Promise.all([permission, readPair()]);
+      if (signal.aborted) return;
+      setSaved(pair);
+      if (denied) throw new Error(denied);
+      const found = initial ? await findReceivers(pair, signal) : await discoverPhones(pair?.address ?? '', signal);
+      if (signal.aborted) return;
+      if (!found.length) throw new Error(t('transfer.noneFound'));
+      if (found.length === 1) {
+        await select(found[0]!.address, pair);
+      } else {
+        setPhones(found);
+        setPhase('choose');
+      }
+    } catch (reason) {
+      if (signal.aborted) return;
+      setError(reason instanceof Error ? reason.message : t('transfer.searchFailed'));
+      setPhase('manual');
+    }
+  }
+
+  async function select(input: string, pair: PhonePair | null, manual = false) {
+    const signal = begin('check');
+    setCode('');
+    try {
+      const target = normalizePhoneAddress(input);
+      if (manual) {
+        await allowPhoneNetwork(target);
+        if (signal.aborted) return;
+        pair = await readPair();
+        if (signal.aborted) return;
+        setSaved(pair);
+      }
+      const phone = await PhoneConnection.inspect(target, pair, signal);
+      if (signal.aborted) return;
+      setReceiver(phone);
+      setPhase('ready');
+    } catch (reason) {
+      if (signal.aborted) return;
+      setError(reason instanceof Error ? reason.message : t('transfer.unreachable'));
+      setPhase('manual');
+    }
+  }
 
   async function send() {
-    if (busy || searching) return;
-    let target: string;
-    try { target = normalizePhoneAddress(address); } catch (reason) { showError(reason instanceof Error ? reason.message : t('transfer.invalidAddress')); return; }
-    if ((!saved || code.trim()) && !/^\d{8}$/.test(code.replace(/\s/g, ''))) {
-      showError(t('transfer.invalidCode')); return;
-    }
-    const abort = new AbortController(); controller.current = abort; setBusy(true);
+    if (phase !== 'ready' || !receiver) return;
+    if (receiver.needsCode && !/^\d{8}$/.test(code)) { setError(t('transfer.invalidCode')); return; }
+    const signal = begin('sending');
     setMessage(t('transfer.connecting'));
+    let delivered = false;
     try {
-      // This call stays directly in the click gesture. The optional declaration grants nothing until accepted.
-      await allowPhoneNetwork(target);
-      if (abort.signal.aborted) return;
-      const connection = await PhoneConnection.connect(target, saved, code, abort.signal);
+      const connection = await PhoneConnection.connect(receiver.address, saved, receiver.needsCode ? code : '', signal, receiver.deviceId);
       const store = await readAccounts();
+      if (signal.aborted) return;
       setMessage(t('transfer.sending', store.accounts.length));
       const id = crypto.randomUUID();
       let receipt = await connection.send(store, id);
-      // Save only after an authenticated round trip with this phone.
+      delivered = true;
+      // Only remember a new address or key after an authenticated receipt.
       await browser.storage.local.set({ [PAIR_KEY]: connection.pair });
-      setSaved(connection.pair); setCode('');
+      if (signal.aborted) return;
+      setSaved(connection.pair);
+      setReceiver({ ...receiver, needsCode: false });
+      setCode('');
       const deadline = Date.now() + 10 * 60_000;
       while (receipt.status === 'pending') {
         setMessage(t('transfer.pending', receipt.added, receipt.updated));
         if (Date.now() > deadline) throw new Error(t('transfer.confirmationTimeout'));
         await new Promise<void>((resolve, reject) => {
           const cancel = () => { clearTimeout(timer); reject(new Error(t('transfer.stopped'))); };
-          const timer = setTimeout(() => { abort.signal.removeEventListener('abort', cancel); resolve(); }, 1500);
-          abort.signal.addEventListener('abort', cancel, { once: true });
-          if (abort.signal.aborted) cancel();
+          const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, 1500);
+          signal.addEventListener('abort', cancel, { once: true });
+          if (signal.aborted) cancel();
         });
         receipt = await connection.status(id);
       }
-      finish(receipt.status === 'saved' ? t('transfer.saved', receipt.added, receipt.updated, receipt.total) : t('transfer.cancelled'));
+      if (signal.aborted) return;
+      const done = receipt.status === 'saved';
+      if (done) onSaved();
+      const text = done ? t('transfer.saved', receipt.added, receipt.updated, receipt.total) : t('transfer.cancelled');
+      setPhase(done ? 'done' : 'ready');
+      setMessage(text);
+      void notify(text);
     } catch (reason) {
-      if (!abort.signal.aborted) showError(reason instanceof Error && reason.message ? reason.message : t('transfer.failed'));
-    } finally { if (!abort.signal.aborted) { setBusy(false); controller.current = null; } }
-  }
-  async function findPhone() {
-    if (busy || searching) return;
-    setMessage(t('transfer.searching')); setPhones([]);
-    let hint = '';
-    try { hint = normalizePhoneAddress(address.trim() || saved?.address || ''); } catch { /* An incomplete manual address should not prevent discovery. */ }
-    const abort = new AbortController(); discovery.current = abort; setSearching(true);
-    try {
-      await allowPhoneNetwork();
-      if (abort.signal.aborted) return;
-      const found = await discoverPhones(hint, abort.signal, phone => {
-        if (!abort.signal.aborted) setPhones(current => [...current, phone]);
-      });
-      if (abort.signal.aborted) return;
-      const selected = found.find(phone => phone.deviceId === saved?.deviceId) ?? (found.length === 1 ? found[0] : undefined);
-      if (selected) { setAddress(selected.address.replace(/^http:\/\//, '')); setMessage(t('transfer.found', selected.name, selected.deviceId === saved?.deviceId ? t('transfer.ready') : t('transfer.enterCode'))); }
-      else if (found.length) setMessage(t('transfer.selectReceiver'));
-      else showError(t('transfer.noneFound'));
-    } catch (reason) {
-      if (!abort.signal.aborted) showError(reason instanceof Error && reason.message ? reason.message : t('transfer.searchFailed'));
+      if (signal.aborted) return;
+      // A receiver can be reset between discovery and sending. Never replay a submitted list.
+      if (reason instanceof PairingRequired && !delivered) {
+        await select(receiver.address, null);
+        return;
+      }
+      if (receiver.needsCode && !delivered) setCode('');
+      setPhase('ready');
+      setMessage('');
+      setError(reason instanceof Error && reason.message ? reason.message : t('transfer.failed'));
     }
-    finally { if (discovery.current === abort) { discovery.current = null; setSearching(false); } }
   }
-  function stopSearch() { discovery.current?.abort(); setMessage(t('transfer.searchStopped')); }
+
   async function forget() {
-    try { await browser.storage.local.remove(PAIR_KEY); setSaved(null); setCode(''); finish(t('transfer.forgotten')); }
-    catch { showError(t('transfer.forgetFailed')); }
+    try {
+      await browser.storage.local.remove(PAIR_KEY);
+      setSaved(null);
+      setCode('');
+      if (receiver) setReceiver({ ...receiver, needsCode: true });
+      setError('');
+      setMessage(t('transfer.forgotten'));
+    } catch { setError(t('transfer.forgetFailed')); }
   }
+
+  const busy = phase === 'sending';
+  const looking = phase === 'search' || phase === 'check';
   return <dialog ref={dialog} className="modal p-6" aria-labelledby="phone-title" onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="modal-header">
       <h2 id="phone-title">{t('dashboard.sendToPhone')}</h2>
-      <button className="link-button" onClick={onClose} aria-label={t('transfer.closeDialog')}>{t('transfer.close')}</button>
+      <button className="icon-button" onClick={onClose} aria-label={t('transfer.closeDialog')}><Icon name="close" /></button>
     </div>
-    <p className="text-ui text-muted">{t('transfer.instructions')}</p>
-    <form noValidate onSubmit={event => { event.preventDefault(); void send(); }}>
-      <div className="mt-4 mb-2 flex items-end gap-2 [@media(max-width:400px)]:flex-wrap">
-        <label className="block min-w-0 flex-1 text-ui [@media(max-width:400px)]:basis-full">{t('transfer.address')}
-          <input className="transfer-input" autoFocus value={address} onChange={event => setAddress(event.target.value)} placeholder={t('transfer.addressPlaceholder')} autoComplete="off" spellCheck={false} disabled={!ready || busy || searching} required />
-        </label>
-        <button type="button" className="button secondary" onClick={() => searching ? stopSearch() : void findPhone()} disabled={!ready || busy}>{searching ? t('transfer.stopSearch') : t('transfer.find')}</button>
+    {(looking || phase === 'manual') && <p className="text-ui leading-[1.65] text-muted">{t('transfer.instructions')}</p>}
+    {looking && <p role="status" className="flex items-center gap-3 rounded-control bg-field p-4 text-ui">
+      <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-solid border-line border-t-ink motion-reduce:animate-none" aria-hidden="true" />
+      {t(phase === 'search' ? 'transfer.searching' : 'transfer.connecting')}
+    </p>}
+    {phase === 'choose' && <>
+      <p className="text-ui">{t('transfer.selectReceiver')}</p>
+      <div className="grid gap-2" role="group" aria-label={t('transfer.results')}>
+        {phones.map(phone => <button type="button" className="button secondary justify-start text-left wrap-anywhere whitespace-normal" key={phone.deviceId} onClick={() => void select(phone.address, saved)}>
+          <Icon name="phone" />{phone.name} · {phone.address.replace(/^http:\/\//, '')}
+        </button>)}
       </div>
-      <p className="text-caption text-muted">{t('transfer.permissionHint')}</p>
-      {phones.length > 1 && <div className="flex flex-col items-stretch gap-2" aria-label={t('transfer.results')}>{phones.map(phone => <button type="button" className="button secondary text-left wrap-anywhere whitespace-normal" key={phone.deviceId} disabled={busy} onClick={() => { discovery.current?.abort(); setAddress(phone.address.replace(/^http:\/\//, '')); setMessage(t('transfer.selected', phone.name)); }}>{phone.name} · {phone.address.replace(/^http:\/\//, '')}</button>)}</div>}
-      <label className="my-4 block text-ui">{saved ? t('transfer.optionalCode') : t('transfer.code')}
-        <input className="transfer-input" value={code} onChange={event => setCode(event.target.value)} placeholder={t('transfer.codePlaceholder')} inputMode="numeric" autoComplete="off" maxLength={12} disabled={!ready || busy} required={!saved} />
+    </>}
+    {error && <p className="border-s-[3px] ps-2.5 text-ui font-medium" role="alert">{error}</p>}
+    {phase === 'manual' && <form onSubmit={event => { event.preventDefault(); void select(address, saved, true); }}>
+      <label className="block text-ui">{t('transfer.address')}
+        <input className="transfer-input" autoFocus value={address} onChange={event => setAddress(event.target.value)} placeholder="192.168.1.20:47653" autoComplete="off" spellCheck={false} required />
       </label>
-      {saved && <p className="text-caption text-muted">{t('transfer.remembered')}</p>}
-      {feedback.text && <p className={feedback.error ? 'text-ui text-ink border-s-[3px] ps-2.5 font-medium' : 'text-ui text-ink'}
-        role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
-      <div className="mt-5 flex flex-wrap items-center justify-end gap-3 [&_button]:flex-1">{saved && <button type="button" className="button secondary" onClick={() => void forget()} disabled={busy || searching}>{t('transfer.forget')}</button>}<button className="button primary" type="submit" disabled={!ready || busy || searching}>{busy ? t('transfer.busy') : t('transfer.sendAll')}</button></div>
-    </form>
+      <button className="button primary mt-3 w-full" disabled={!address.trim()}>{t('transfer.connect')}</button>
+    </form>}
+    {receiver && (phase === 'ready' || busy) && <div className="mt-4 flex items-center gap-3 rounded-control bg-field p-4">
+      <Icon name="phone" />
+      <div className="min-w-0 flex-1 wrap-anywhere">
+        <strong className="block text-body font-semibold">{receiver.name}</strong>
+        <span className="text-caption text-muted">{receiver.address.replace(/^http:\/\//, '')}</span>
+      </div>
+      {!receiver.needsCode && <span className="flex items-center gap-1 text-ui [&_svg]:size-4"><Icon name="check" />{t('transfer.paired')}</span>}
+    </div>}
+    {message && <p className="text-ui" role="status">{message}</p>}
+    {phase === 'ready' && receiver && <form onSubmit={event => { event.preventDefault(); void send(); }}>
+      {receiver.needsCode && <label className="mt-4 block text-ui">{t(saved?.deviceId === receiver.deviceId ? 'transfer.repair' : 'transfer.code')}
+        <input className="transfer-input tracking-widest" autoFocus value={code} onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 8))} placeholder={t('transfer.codePlaceholder')} inputMode="numeric" autoComplete="one-time-code" required />
+      </label>}
+      <button className="button primary mt-4 w-full" disabled={receiver.needsCode && code.length !== 8}>{t(receiver.needsCode ? 'transfer.pairAndSend' : 'transfer.sendAll')}</button>
+    </form>}
     {busy && <p className="text-caption text-muted">{t('transfer.closeHint')}</p>}
+    {phase === 'done' ? <button className="button primary mt-2 w-full" onClick={onClose}>{t('transfer.close')}</button> : !busy && <div className="mt-3 flex flex-wrap items-center justify-center gap-1">
+      {!looking && <button className="link-button" onClick={() => void search(requestDiscoveryAccess())}>{t('transfer.retrySearch')}</button>}
+      {phase !== 'manual' && <button className="link-button" onClick={() => { begin('manual'); setReceiver(null); setCode(''); }}>{t('transfer.manual')}</button>}
+      {saved && !looking && (!receiver || !receiver.needsCode) && <button className="link-button text-muted" onClick={() => void forget()}>{t('transfer.forget')}</button>}
+    </div>}
   </dialog>;
 }

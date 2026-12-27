@@ -56,6 +56,13 @@
   .icon-button { @apply inline-grid size-12 shrink-0 place-items-center rounded-control border-0 bg-transparent p-0 text-ink enabled:hover:bg-hover [&_svg]:size-6; }
   .link-button { @apply min-h-10 rounded-control border-0 bg-transparent px-3 py-2 text-ui text-ink enabled:hover:bg-hover; }
   .panel { @apply min-h-0 min-w-0 rounded-panel bg-surface shadow-panel; }
+  .step-note { @apply mt-1 mb-0 text-ui leading-[1.6] text-muted; }
+  .disclosure {
+    summary {
+      @apply -mx-2 mt-1 flex min-h-9 w-fit cursor-pointer list-none items-center gap-1 rounded-control px-2 text-ui font-medium hover:bg-hover [&_svg]:size-3.5;
+    }
+    &[open] > summary svg { transform: rotate(90deg); }
+  }
   .modal {
     @apply w-[min(480px,calc(100vw-32px))] max-h-[calc(100dvh-48px)] overflow-y-auto rounded-panel border border-line bg-surface text-ink backdrop:bg-black/45;
   }
