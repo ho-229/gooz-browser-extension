@@ -1,4 +1,3 @@
-import { mergeEventEdits, type EventEdits } from './event-edits';
 export type Platform = 'x' | 'pixiv';
 export type ImportSource = 'manual' | 'page' | 'api';
 export interface ProfilePost { id: string; text: string; createdAt?: string }
@@ -15,7 +14,6 @@ export interface FollowedAccount {
   avatarUrl?: string | null;
   /** Missing = unavailable; [] = platform confirmed no pinned post. */
   pinnedPosts?: ProfilePost[] | null;
-  eventEdits?: EventEdits;
   profileUrl: string;
   firstSeenAt: string;
   lastSeenAt: string;
@@ -88,7 +86,7 @@ export function mergeAccounts(existing: FollowedAccount[], incoming: FollowedAcc
     const avatarUrl = preferred.avatarUrl || fallback.avatarUrl;
     const pinnedPosts = preferred.pinnedPosts ?? fallback.pinnedPosts;
     return {
-      ...preferred, ...((previous.eventEdits || account.eventEdits) ? { eventEdits: mergeEventEdits(previous.eventEdits, account.eventEdits) } : {}), key: account.key, platformUserId: id, handle,
+      ...preferred, key: account.key, platformUserId: id, handle,
       profileUrl: account.platform === 'pixiv' ? `https://www.pixiv.net/users/${id}`
         : handle ? `https://x.com/${handle}` : `https://x.com/i/user/${id}`,
       ...(name ? { displayName: name } : {}),
@@ -111,8 +109,7 @@ export function mergeAccounts(existing: FollowedAccount[], incoming: FollowedAcc
     } else if (account.platform === 'x' && account.handle && !account.platformUserId) {
       const candidates = [...(handles.get(account.handle) ?? [])].map(key => records.get(key)!).filter(item => item.platformUserId);
       if (candidates.length === 1) next = { ...account, ...candidates[0]!,
-        firstSeenAt: account.firstSeenAt, lastSeenAt: account.lastSeenAt, sources: account.sources,
-        ...((account.eventEdits || candidates[0]!.eventEdits) ? { eventEdits: mergeEventEdits(candidates[0]!.eventEdits, account.eventEdits) } : {}) };
+        firstSeenAt: account.firstSeenAt, lastSeenAt: account.lastSeenAt, sources: account.sources };
     }
     const previous = records.get(next.key);
     if (previous) {

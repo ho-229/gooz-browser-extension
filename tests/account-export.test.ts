@@ -15,6 +15,13 @@ it('sends the same complete account fields through file and phone envelopes', ()
   expect('bio' in json.accounts[2]).toBe(false);
 });
 
+it('keeps old local annotations out of both exports', () => {
+  const accounts = fixture.accounts.map(account => ({ ...account, eventEdits: { C109: {} }, localOnly: true }));
+  const store = { ...fixture, accounts } as AccountStore;
+  expect(JSON.parse(accountExport(store)).accounts).toEqual(fixture.accounts);
+  expect(accountPayload(store).accounts).toEqual(fixture.accounts);
+});
+
 it('renders only supported image sources while keeping missing-avatar records usable', () => {
   expect(avatarUrl(fixture.accounts[0]!.avatarUrl, 'x')).toBe(fixture.accounts[0]!.avatarUrl);
   expect(avatarUrl(fixture.accounts[1]!.avatarUrl, 'pixiv')).toBe(fixture.accounts[1]!.avatarUrl);

@@ -2,7 +2,12 @@ import type { AccountStore } from './accounts';
 
 /** One account envelope for file backups and phone transfers. */
 export function accountPayload(store: AccountStore): AccountStore {
-  return { schemaVersion: 1, coverage: 'partial', accounts: store.accounts.map(({ eventEdits: _edits, ...account }) => account) };
+  // Stored records may carry local annotations from older builds. Export only profile fields.
+  const accounts = store.accounts.map(({ key, platform, platformUserId, handle, displayName, bio, avatarUrl,
+    pinnedPosts, profileUrl, firstSeenAt, lastSeenAt, sources }) => ({
+    key, platform, platformUserId, handle, displayName, bio, avatarUrl, pinnedPosts, profileUrl, firstSeenAt, lastSeenAt, sources,
+  }));
+  return { schemaVersion: 1, coverage: 'partial', accounts };
 }
 
 export function accountExport(store: AccountStore, now = new Date().toISOString()): string {
