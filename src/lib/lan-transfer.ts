@@ -1,6 +1,7 @@
 import { t } from './i18n';
 import type { AccountStore } from './accounts';
 import { accountPayload } from './account-export';
+import { waitUntil } from './wait';
 
 export interface PhonePair { address: string; deviceId: string; clientId: string; secret: string }
 interface Hello { protocol: number; deviceId: string; sessionId: string; salt: string; service?: string; deviceName?: string; pairCheck?: boolean }
@@ -46,28 +47,50 @@ export function phoneDiscoveryTargets(hint = ''): string[] {
   return [...targets];
 }
 
-export async function discoverPhones(hint: string, signal: AbortSignal): Promise<DiscoveredPhone[]> {
-  const targets = phoneDiscoveryTargets(hint);
+export async function discoverPhones(hint: string, signal: AbortSignal, preferHint = true): Promise<DiscoveredPhone[]> {
+  const saved = hint ? normalizePhoneAddress(hint) : '';
   const stop = new AbortController();
   const bounded = AbortSignal.any([signal, stop.signal]);
   const deadline = setTimeout(() => stop.abort(), 60_000);
   let settle: ReturnType<typeof setTimeout> | undefined;
   const found = new Map<string, DiscoveredPhone>();
-  let next = 0;
+  async function probe(address: string) {
+    const timeout = AbortSignal.timeout(address === saved ? 900 : 400);
+    const result = await identify(address, AbortSignal.any([bounded, timeout])).catch(() => null);
+    if (!result || bounded.aborted) return;
+    const { phone } = result;
+    if (!found.has(phone.deviceId)) found.set(phone.deviceId, phone);
+    if (address === saved && preferHint) stop.abort();
+    // On an explicit search, allow other devices time to answer alongside the saved phone.
+    else settle ??= setTimeout(() => stop.abort(), preferHint ? 300 : 1500);
+  }
+
+  // Keep one slot for the last phone, even if the user opens Receive after starting discovery.
+  async function watchSaved() {
+    while (saved && !bounded.aborted && !found.size) {
+      const next = Date.now() + 1000;
+      await probe(saved);
+      await waitUntil(next, bounded);
+    }
+  }
+
+  async function searchNetwork() {
+    if (saved && preferHint) await waitUntil(Date.now() + 2500, bounded);
+    if (bounded.aborted) return;
+    const targets = phoneDiscoveryTargets(saved).filter(address => address !== saved);
+    while (!bounded.aborted && !found.size) {
+      const nextRound = Date.now() + 10_000;
+      let next = 0;
+      await Promise.all(Array.from({ length: saved ? 23 : 24 }, async () => {
+        while (!bounded.aborted && next < targets.length && (!preferHint || !found.size)) await probe(targets[next++]!);
+      }));
+      if (!found.size) await waitUntil(nextRound, bounded);
+    }
+  }
+
   try {
-    await Promise.all(Array.from({ length: 24 }, async () => {
-      while (next < targets.length && !bounded.aborted) {
-        const address = targets[next++]!;
-        try {
-          const { phone } = await identify(address, AbortSignal.any([bounded, AbortSignal.timeout(900)]));
-          if (bounded.aborted) continue;
-          if (!found.has(phone.deviceId)) found.set(phone.deviceId, phone);
-          // Give nearby responses a moment to arrive, then stop unnecessary network traffic.
-          settle ??= setTimeout(() => stop.abort(), 1500);
-        } catch { /* Most local addresses do not run a receiver. */ }
-      }
-    }));
-    return [...found.values()];
+    await Promise.all([watchSaved(), searchNetwork()]);
+    return signal.aborted ? [] : [...found.values()];
   } finally { clearTimeout(deadline); clearTimeout(settle); stop.abort(); }
 }
 
@@ -83,17 +106,6 @@ async function identify(input: string, signal: AbortSignal) {
   const name = typeof hello.deviceName === 'string' && hello.deviceName.trim()
     ? hello.deviceName.trim().slice(0, 80) : t('transfer.androidPhone');
   return { hello, phone: { address, deviceId: hello.deviceId, name } };
-}
-
-/** Prefer a live remembered receiver without searching the rest of the network. */
-export async function findReceivers(saved: PhonePair | null, signal: AbortSignal): Promise<DiscoveredPhone[]> {
-  if (saved) {
-    const known = await identify(saved.address, AbortSignal.any([signal, AbortSignal.timeout(1500)])).catch(() => null);
-    if (signal.aborted) return [];
-    // A fresh install at the remembered address is still a candidate. Inspect its ID before using the saved key.
-    if (known) return [known.phone];
-  }
-  return discoverPhones(saved?.address ?? '', signal);
 }
 
 export function toBase64(bytes: Uint8Array): string {

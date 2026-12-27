@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 import { notify } from '../../lib/notify';
 import { t } from '../../lib/i18n';
 import {
-  discoverPhones, findReceivers, normalizePhoneAddress, PairingRequired, PhoneConnection,
+  discoverPhones, normalizePhoneAddress, PairingRequired, PhoneConnection,
   type DiscoveredPhone, type PhonePair, type Receiver,
 } from '../../lib/lan-transfer';
 import { allowPhoneNetwork, requestDiscoveryAccess } from '../../lib/lan-permissions';
@@ -66,7 +66,7 @@ export default function PhoneTransfer({ access, onClose, onSaved }: Props) {
       if (signal.aborted) return;
       setSaved(pair);
       if (denied) throw new Error(denied);
-      const found = initial ? await findReceivers(pair, signal) : await discoverPhones(pair?.address ?? '', signal);
+      const found = await discoverPhones(pair?.address ?? '', signal, initial);
       if (signal.aborted) return;
       if (!found.length) throw new Error(t('transfer.noneFound'));
       if (found.length === 1) {

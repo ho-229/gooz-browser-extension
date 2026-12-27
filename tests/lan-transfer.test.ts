@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_STORE, parseProfileLines } from '../src/lib/accounts';
-import { derivePairingKey, discoverPhones, findReceivers, normalizePhoneAddress, openEnvelope, PairingRequired, phoneDiscoveryTargets, PhoneConnection, seal, toBase64 } from '../src/lib/lan-transfer';
+import { derivePairingKey, discoverPhones, normalizePhoneAddress, openEnvelope, PairingRequired, phoneDiscoveryTargets, PhoneConnection, seal, toBase64 } from '../src/lib/lan-transfer';
 
 function receiver() {
   const deviceId = crypto.randomUUID();
@@ -10,7 +10,7 @@ function receiver() {
 }
 
 describe('LAN transport', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
   it.each(['192.168.0.101:47653', 'http://192.168.0.101:47653/', '192.168.0.101'])('normalizes the phone address %s', input => {
     expect(normalizePhoneAddress(input)).toBe('http://192.168.0.101:47653');
   });
@@ -44,19 +44,56 @@ describe('LAN transport', () => {
       return Response.json(await seal(key, aad + ':response', new TextEncoder().encode(JSON.stringify(request))));
     });
     vi.stubGlobal('fetch', fetch);
-    const found = await findReceivers(saved, signal);
+    const found = await discoverPhones(saved.address, signal);
     expect(found).toEqual([{ address: saved.address, deviceId: saved.deviceId, name: 'Pixel' }]);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(await PhoneConnection.inspect(found[0]!.address, saved, signal)).toEqual({ ...found[0], needsCode: false });
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/v1/hello', '/v1/hello', '/v1/check'].map(route => saved.address + route));
     expect(fetch.mock.calls[2]![1].headers).toMatchObject({ 'X-Gooz-Client': saved.clientId });
   });
+  it('finds a remembered phone opened late even while the other addresses are still pending', async () => {
+    vi.useFakeTimers();
+    const { saved, hello } = receiver();
+    let ready = false;
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === saved.address + '/v1/hello') {
+        if (ready) return Response.json(hello);
+        throw new TypeError('Receiver closed');
+      }
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(), { once: true }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    const result = discoverPhones(saved.address, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(5100);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await result).toEqual([{ address: saved.address, deviceId: saved.deviceId, name: 'Pixel' }]);
+    expect(fetch.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('revisits missed phones on first use and lets the user choose between receivers', async () => {
+    vi.useFakeTimers();
+    const { hello } = receiver();
+    const second = { ...hello, deviceId: crypto.randomUUID() };
+    let ready = false;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (ready && url.startsWith('http://192.168.0.1:')) return Response.json(hello);
+      if (ready && url.startsWith('http://192.168.0.2:')) return Response.json(second);
+      throw new TypeError('Offline');
+    });
+    const result = discoverPhones('', new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(2000);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await result).map(phone => phone.deviceId).sort()).toEqual([hello.deviceId, second.deviceId].sort());
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('requires a code for a reinstalled app at the same address before posting any data', async () => {
     const { hello, saved, signal } = receiver();
     hello.deviceId = crypto.randomUUID();
     const fetch = vi.fn(async (_url: string, _options: RequestInit) => Response.json(hello));
     vi.stubGlobal('fetch', fetch);
-    const [found] = await findReceivers(saved, signal);
+    const [found] = await discoverPhones(saved.address, signal);
     expect(await PhoneConnection.inspect(found!.address, saved, signal)).toMatchObject({ deviceId: hello.deviceId, needsCode: true });
     await expect(PhoneConnection.connect(saved.address, saved, '12345678', signal, saved.deviceId)).rejects.toBeInstanceOf(PairingRequired);
     expect(fetch.mock.calls).toHaveLength(3);
@@ -119,6 +156,18 @@ describe('LAN transport', () => {
       expect(call[1]).toMatchObject({ method: 'GET', credentials: 'omit', redirect: 'error' });
       expect(call[1].body).toBeUndefined();
     }
+  });
+  it('stops retries and the delayed network search when the dialog closes', async () => {
+    vi.useFakeTimers();
+    const stop = new AbortController();
+    const fetch = vi.fn().mockRejectedValue(new TypeError('Offline'));
+    vi.stubGlobal('fetch', fetch);
+    const result = discoverPhones(receiver().saved.address, stop.signal);
+    await vi.advanceTimersByTimeAsync(1200);
+    stop.abort();
+    expect(await result).toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
   it('cancels in-flight discovery and starts no further probes', async () => {
     const abort = new AbortController();

@@ -1,6 +1,6 @@
 # LAN transfer protocol v1
 
-Opening **Receive following list** on Android starts a listener on the local network. Clicking **Send to phone** in the extension starts discovery using the optional `http://*/*` permission. The extension first tries the remembered address, then checks a limited set of private network addresses if needed. You can decline discovery and enter the phone address manually to grant access to that host alone.
+Open **Receive following list** on Android and **Send to phone** in the extension in either order. The extension uses the optional `http://*/*` permission for up to one minute of discovery. It checks the last phone once per second. If the phone is unavailable, the extension also checks a limited set of private addresses and repeats the search at most once every ten seconds. Closing the dialog or choosing manual entry stops discovery. You can decline discovery and grant access to the phone address alone.
 
 The dialog asks for the eight-digit code when the phone is new, the app has been reinstalled or the saved pairing has expired. It sends the list only after you select the send button. The extension remembers a new address or pairing only after receiving an authenticated import receipt.
 
