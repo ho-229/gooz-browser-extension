@@ -7,7 +7,7 @@ export function accountPayload(store: AccountStore): AccountStore {
     pinnedPosts, profileUrl, firstSeenAt, lastSeenAt, sources }) => ({
     key, platform, platformUserId, handle, displayName, bio, avatarUrl, pinnedPosts, profileUrl, firstSeenAt, lastSeenAt, sources,
   }));
-  return { schemaVersion: 1, coverage: 'partial', accounts };
+  return { schemaVersion: store.schemaVersion, coverage: store.coverage, accounts };
 }
 
 export function accountExport(store: AccountStore, now = new Date().toISOString()): string {

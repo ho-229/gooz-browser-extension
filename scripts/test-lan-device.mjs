@@ -32,7 +32,7 @@ console.log('PASS: automatic LAN discovery found the phone without an address hi
 assert.equal((await PhoneConnection.inspect(first.address, null, signal)).needsCode, true);
 await assert.rejects(PhoneConnection.connect(first.address, null, first.code === '00000000' ? '11111111' : '00000000', signal));
 const connection = await PhoneConnection.connect(first.address, null, first.code, signal);
-await assert.rejects(connection.send({ ...store, schemaVersion: 2 }, crypto.randomUUID()), /版本/);
+await assert.rejects(connection.send({ ...store, schemaVersion: 2 }, crypto.randomUUID()), /版本|version|バージョン/i);
 async function transfer(client, data, expected, added) {
   const id = crypto.randomUUID(); let receipt = await client.send(data, id);
   assert.ok(['pending', expected].includes(receipt.status)); assert.equal(receipt.added, added);

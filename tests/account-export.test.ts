@@ -22,6 +22,11 @@ it('keeps old local annotations out of both exports', () => {
   expect(accountPayload(store).accounts).toEqual(fixture.accounts);
 });
 
+it('does not relabel an unsupported input as a version 1 file', () => {
+  const store: AccountStore = JSON.parse(JSON.stringify({ ...fixture, schemaVersion: 2 }));
+  expect(accountPayload(store).schemaVersion).toBe(2);
+});
+
 it('renders only supported image sources while keeping missing-avatar records usable', () => {
   expect(avatarUrl(fixture.accounts[0]!.avatarUrl, 'x')).toBe(fixture.accounts[0]!.avatarUrl);
   expect(avatarUrl(fixture.accounts[1]!.avatarUrl, 'pixiv')).toBe(fixture.accounts[1]!.avatarUrl);
