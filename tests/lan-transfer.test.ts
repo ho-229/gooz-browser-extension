@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { derivePairingKey, discoverPhones, normalizePhoneAddress, openEnvelope, phoneDiscoveryTargets, PhoneConnection, seal, toBase64 } from '../src/lib/lan-transfer';
+import { EMPTY_STORE, parseProfileLines } from '../src/lib/accounts';
+import { derivePairingKey, discoverPhones, findReceivers, normalizePhoneAddress, openEnvelope, PairingRequired, phoneDiscoveryTargets, PhoneConnection, seal, toBase64 } from '../src/lib/lan-transfer';
+
+function receiver() {
+  const deviceId = crypto.randomUUID();
+  const hello = { service: 'gooz', protocol: 1, deviceId, sessionId: crypto.randomUUID(), salt: toBase64(new Uint8Array(16)), deviceName: 'Pixel', pairCheck: true };
+  const saved = { deviceId, clientId: crypto.randomUUID(), secret: toBase64(new Uint8Array(32)), address: 'http://192.168.0.101:47653' };
+  return { hello, saved, signal: new AbortController().signal };
+}
 
 describe('LAN transport', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -18,12 +26,64 @@ describe('LAN transport', () => {
     await expect(openEnvelope(key, 'session:/v1/import:response', encrypted)).rejects.toThrow();
     await expect(openEnvelope(key, 'session:/v1/pair', encrypted)).rejects.toThrow();
   });
-  it('does not send account data to an unrecognized server or different device', async () => {
+  it('does not send account data to an unrecognized server', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ protocol: 1, deviceId: crypto.randomUUID(), sessionId: crypto.randomUUID(), salt: toBase64(new Uint8Array(16)) })));
     vi.stubGlobal('fetch', fetch);
-    await expect(PhoneConnection.connect('192.168.0.101', { address: '', deviceId: crypto.randomUUID(), clientId: crypto.randomUUID(), secret: toBase64(new Uint8Array(32)) }, '', new AbortController().signal)).rejects.toThrow('配对码');
+    await expect(PhoneConnection.connect('192.168.0.101', null, '12345678', new AbortController().signal)).rejects.toThrow('兼容');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0]![1].method).toBe('GET');
+  });
+  it('checks a remembered device without searching other addresses or sending accounts', async () => {
+    const { hello, saved, signal } = receiver();
+    const key = await crypto.subtle.importKey('raw', new Uint8Array(32), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/v1/hello')) return Response.json(hello);
+      const aad = hello.sessionId + ':/v1/check';
+      const request = await openEnvelope(key, aad, JSON.parse(String(init.body)));
+      expect(request).toEqual({ challenge: expect.stringMatching(/^[a-f0-9-]{36}$/) });
+      return Response.json(await seal(key, aad + ':response', new TextEncoder().encode(JSON.stringify(request))));
+    });
+    vi.stubGlobal('fetch', fetch);
+    const found = await findReceivers(saved, signal);
+    expect(found).toEqual([{ address: saved.address, deviceId: saved.deviceId, name: 'Pixel' }]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await PhoneConnection.inspect(found[0]!.address, saved, signal)).toEqual({ ...found[0], needsCode: false });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/v1/hello', '/v1/hello', '/v1/check'].map(route => saved.address + route));
+    expect(fetch.mock.calls[2]![1].headers).toMatchObject({ 'X-Gooz-Client': saved.clientId });
+  });
+  it('requires a code for a reinstalled app at the same address before posting any data', async () => {
+    const { hello, saved, signal } = receiver();
+    hello.deviceId = crypto.randomUUID();
+    const fetch = vi.fn(async (_url: string, _options: RequestInit) => Response.json(hello));
+    vi.stubGlobal('fetch', fetch);
+    const [found] = await findReceivers(saved, signal);
+    expect(await PhoneConnection.inspect(found!.address, saved, signal)).toMatchObject({ deviceId: hello.deviceId, needsCode: true });
+    await expect(PhoneConnection.connect(saved.address, saved, '12345678', signal, saved.deviceId)).rejects.toBeInstanceOf(PairingRequired);
+    expect(fetch.mock.calls).toHaveLength(3);
+    for (const [url, init] of fetch.mock.calls) {
+      expect(url).toBe(saved.address + '/v1/hello');
+      expect(init).toMatchObject({ method: 'GET', headers: {} });
+    }
+  });
+  it('prompts for a code when the phone has forgotten or replaced its pairing', async () => {
+    const { hello, saved, signal } = receiver();
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(hello)).mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await PhoneConnection.inspect(saved.address, saved, signal)).toMatchObject({ needsCode: true });
+    expect(fetch.mock.calls[1]![0]).toBe(saved.address + '/v1/check');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('identifies an expired pairing on older receivers without replaying an upload', async () => {
+    const { hello, saved, signal } = receiver();
+    const older = { ...hello, pairCheck: undefined };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(older)).mockResolvedValueOnce(Response.json(older))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await PhoneConnection.inspect(saved.address, saved, signal)).toMatchObject({ needsCode: false });
+    const connection = await PhoneConnection.connect(saved.address, saved, '', signal);
+    const { accounts } = parseProfileLines('https://x.com/example');
+    await expect(connection.send({ ...EMPTY_STORE, accounts }, crypto.randomUUID())).rejects.toBeInstanceOf(PairingRequired);
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v1/hello', '/v1/hello', '/v1/import']);
   });
   it('explains a connection lost while reading the response', async () => {
     const body = new ReadableStream({ start(controller) { controller.error(new TypeError('Failed to fetch')); } });

@@ -29,6 +29,7 @@ const first = await info(1);
 const discovered = await discoverPhones('', signal);
 assert.ok(discovered.some(phone => phone.address === normalizePhoneAddress(first.address)), 'Find the real receiver without supplying its IP');
 console.log('PASS: automatic LAN discovery found the phone without an address hint.');
+assert.equal((await PhoneConnection.inspect(first.address, null, signal)).needsCode, true);
 await assert.rejects(PhoneConnection.connect(first.address, null, first.code === '00000000' ? '11111111' : '00000000', signal));
 const connection = await PhoneConnection.connect(first.address, null, first.code, signal);
 await assert.rejects(connection.send({ ...store, schemaVersion: 2 }, crypto.randomUUID()), /版本/);
@@ -45,6 +46,9 @@ const changed = { ...store, accounts: store.accounts.map((account, i) => i ? acc
 await transfer(connection, changed, 'cancelled', 0);
 device('shell', 'run-as', 'app.gooz.android', 'touch', 'cache/lan-test-phase1');
 const second = await info(2);
+const stale = { ...connection.pair, clientId: crypto.randomUUID() };
+assert.equal((await PhoneConnection.inspect(second.address, stale, signal)).needsCode, true);
+assert.equal((await PhoneConnection.inspect(second.address, connection.pair, signal)).needsCode, false);
 const remembered = await PhoneConnection.connect(second.address, connection.pair, '', signal);
 await transfer(remembered, store, 'saved', 0);
 device('shell', 'run-as', 'app.gooz.android', 'touch', 'cache/lan-test-done');

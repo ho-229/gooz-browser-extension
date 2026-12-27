@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ manifest: vi.fn(), request: vi.fn() }));
 vi.mock('wxt/browser', () => ({ browser: { runtime: { getManifest: mock.manifest }, permissions: { request: mock.request } } }));
-import { allowPhoneNetwork } from '../src/lib/lan-permissions';
+import { allowPhoneNetwork, requestDiscoveryAccess } from '../src/lib/lan-permissions';
 
 describe('LAN extension permissions', () => {
   beforeEach(() => { mock.manifest.mockReturnValue({ optional_host_permissions: ['http://*/*'] }); mock.request.mockReset().mockResolvedValue(true); });
@@ -13,6 +13,13 @@ describe('LAN extension permissions', () => {
   it('requests discovery permission only when no address was supplied', async () => {
     await allowPhoneNetwork();
     expect(mock.request).toHaveBeenCalledWith({ origins: ['http://*/*'] });
+  });
+  it('starts discovery permission in the click handler and allows manual fallback after refusal', async () => {
+    mock.request.mockResolvedValueOnce(false);
+    const access = requestDiscoveryAccess();
+    expect(mock.request).toHaveBeenCalledWith({ origins: ['http://*/*'] });
+    await expect(access).resolves.toContain('手动填写');
+    await expect(requestDiscoveryAccess()).resolves.toBeNull();
   });
   it('explains reload instead of attempting an undeclared permission', async () => {
     mock.manifest.mockReturnValue({});

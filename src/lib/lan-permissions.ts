@@ -3,6 +3,11 @@ import { browser } from 'wxt/browser';
 
 const RELOAD = 'transfer.reloadExtension';
 
+// Start from the dashboard click. The dialog can still offer a single host if discovery is denied.
+export function requestDiscoveryAccess(): Promise<string | null> {
+  return allowPhoneNetwork().then(() => null, error => error instanceof Error ? error.message : t('transfer.denied'));
+}
+
 /** Keep the permission request in the initiating click gesture, without a preceding await. */
 export async function allowPhoneNetwork(address?: string): Promise<void> {
   if (!browser.runtime.getManifest().optional_host_permissions?.includes('http://*/*')) throw new Error(t(RELOAD));

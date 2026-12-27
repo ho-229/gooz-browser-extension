@@ -3,8 +3,12 @@ import type { AccountStore } from './accounts';
 import { accountPayload } from './account-export';
 
 export interface PhonePair { address: string; deviceId: string; clientId: string; secret: string }
-interface Hello { protocol: number; deviceId: string; sessionId: string; salt: string; service?: string; deviceName?: string }
+interface Hello { protocol: number; deviceId: string; sessionId: string; salt: string; service?: string; deviceName?: string; pairCheck?: boolean }
 export interface DiscoveredPhone { address: string; deviceId: string; name: string }
+export interface Receiver extends DiscoveredPhone { needsCode: boolean }
+export class PairingRequired extends Error {
+  constructor() { super(t('transfer.firstPair')); }
+}
 export interface TransferReceipt { transferId: string; status: 'pending' | 'saved' | 'cancelled'; received?: number; added: number; updated: number; total: number }
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -42,10 +46,7 @@ export function phoneDiscoveryTargets(hint = ''): string[] {
   return [...targets];
 }
 
-export async function discoverPhones(
-  hint: string, signal: AbortSignal,
-  onFound: (phone: DiscoveredPhone) => void = () => {},
-): Promise<DiscoveredPhone[]> {
+export async function discoverPhones(hint: string, signal: AbortSignal): Promise<DiscoveredPhone[]> {
   const targets = phoneDiscoveryTargets(hint);
   const stop = new AbortController();
   const bounded = AbortSignal.any([signal, stop.signal]);
@@ -58,10 +59,9 @@ export async function discoverPhones(
       while (next < targets.length && !bounded.aborted) {
         const address = targets[next++]!;
         try {
-          const hello: Hello = await request(address, '/v1/hello', AbortSignal.any([bounded, AbortSignal.timeout(900)]));
-          if (bounded.aborted || hello.service !== 'gooz' || !validHello(hello)) continue;
-          const phone = { address, deviceId: hello.deviceId, name: typeof hello.deviceName === 'string' ? hello.deviceName.slice(0, 80) : t('transfer.androidPhone') };
-          if (!found.has(phone.deviceId)) { found.set(phone.deviceId, phone); onFound(phone); }
+          const { phone } = await identify(address, AbortSignal.any([bounded, AbortSignal.timeout(900)]));
+          if (bounded.aborted) continue;
+          if (!found.has(phone.deviceId)) found.set(phone.deviceId, phone);
           // Give nearby responses a moment to arrive, then stop unnecessary network traffic.
           settle ??= setTimeout(() => stop.abort(), 1500);
         } catch { /* Most local addresses do not run a receiver. */ }
@@ -74,6 +74,26 @@ export async function discoverPhones(
 function validHello(hello: Hello): boolean {
   return hello?.protocol === 1 && uuid.test(hello.deviceId) && uuid.test(hello.sessionId)
     && typeof hello.salt === 'string' && /^[A-Za-z0-9+/]{22}==$/.test(hello.salt);
+}
+
+async function identify(input: string, signal: AbortSignal) {
+  const address = normalizePhoneAddress(input);
+  const hello: Hello = await request(address, '/v1/hello', signal);
+  if (!validHello(hello) || hello.service !== 'gooz') throw new Error(t('transfer.incompatibleReceiver'));
+  const name = typeof hello.deviceName === 'string' && hello.deviceName.trim()
+    ? hello.deviceName.trim().slice(0, 80) : t('transfer.androidPhone');
+  return { hello, phone: { address, deviceId: hello.deviceId, name } };
+}
+
+/** Prefer a live remembered receiver without searching the rest of the network. */
+export async function findReceivers(saved: PhonePair | null, signal: AbortSignal): Promise<DiscoveredPhone[]> {
+  if (saved) {
+    const known = await identify(saved.address, AbortSignal.any([signal, AbortSignal.timeout(1500)])).catch(() => null);
+    if (signal.aborted) return [];
+    // A fresh install at the remembered address is still a candidate. Inspect its ID before using the saved key.
+    if (known) return [known.phone];
+  }
+  return discoverPhones(saved?.address ?? '', signal);
 }
 
 export function toBase64(bytes: Uint8Array): string {
@@ -120,6 +140,10 @@ async function request(address: string, route: string, signal: AbortSignal, body
   } catch {
     throw connectionError(signal);
   }
+  if (response.status === 401 && clientId) {
+    await response.body?.cancel();
+    throw new PairingRequired();
+  }
   const reader = response.body?.getReader();
   if (!reader) throw new Error(t('transfer.noResponse'));
   const chunks: Uint8Array[] = []; let size = 0;
@@ -142,23 +166,42 @@ async function request(address: string, route: string, signal: AbortSignal, body
 
 export class PhoneConnection {
   private constructor(readonly pair: PhonePair, private hello: Hello, private key: CryptoKey, private signal: AbortSignal) {}
-  static async connect(input: string, saved: PhonePair | null, code: string, signal: AbortSignal): Promise<PhoneConnection> {
-    const address = normalizePhoneAddress(input);
-    const hello: Hello = await request(address, '/v1/hello', signal);
-    if (!validHello(hello)) throw new Error(t('transfer.incompatibleReceiver'));
+  static async inspect(input: string, saved: PhonePair | null, signal: AbortSignal): Promise<Receiver> {
+    const { hello, phone } = await identify(input, signal);
+    if (saved?.deviceId !== phone.deviceId) return { ...phone, needsCode: true };
+    // Older receivers check credentials on the import itself.
+    if (hello.pairCheck === true) {
+      const connection = await this.fromPair({ ...saved, address: phone.address }, hello, signal);
+      const challenge = crypto.randomUUID();
+      try {
+        const reply = await connection.call('/v1/check', { challenge });
+        if (reply?.challenge !== challenge) throw new Error(t('transfer.verificationFailed'));
+      } catch (error) {
+        if (error instanceof PairingRequired) return { ...phone, needsCode: true };
+        throw error;
+      }
+    }
+    return { ...phone, needsCode: false };
+  }
+  static async connect(input: string, saved: PhonePair | null, code: string, signal: AbortSignal, expectedId?: string): Promise<PhoneConnection> {
+    const { phone: { address }, hello } = await identify(input, signal);
+    if (expectedId && expectedId !== hello.deviceId) throw new PairingRequired();
     let pair: PhonePair;
     if (code.trim()) {
       const key = await derivePairingKey(code, hello.salt);
-      const clientId = saved?.clientId ?? crypto.randomUUID();
+      const clientId = saved?.deviceId === hello.deviceId ? saved.clientId : crypto.randomUUID();
       const body = await seal(key, `${hello.sessionId}:/v1/pair`, encoder.encode(JSON.stringify({ clientId })));
       const envelope = await request(address, '/v1/pair', signal, body);
       const result = await openEnvelope(key, `${hello.sessionId}:/v1/pair:response`, envelope) as PhonePair;
       if (result.deviceId !== hello.deviceId || result.clientId !== clientId || typeof result.secret !== 'string' || fromBase64(result.secret).length !== 32) throw new Error(t('transfer.invalidPairResult'));
       pair = { address, deviceId: hello.deviceId, clientId, secret: result.secret };
     } else {
-      if (!saved || saved.deviceId !== hello.deviceId) throw new Error(t('transfer.firstPair'));
+      if (!saved || saved.deviceId !== hello.deviceId) throw new PairingRequired();
       pair = { ...saved, address };
     }
+    return this.fromPair(pair, hello, signal);
+  }
+  private static async fromPair(pair: PhonePair, hello: Hello, signal: AbortSignal) {
     const key = await crypto.subtle.importKey('raw', fromBase64(pair.secret), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
     return new PhoneConnection(pair, hello, key, signal);
   }

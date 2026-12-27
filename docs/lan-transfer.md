@@ -1,13 +1,16 @@
 # LAN transfer protocol v1
 
-Opening **Receive following list** on Android starts a listener on the local network. The extension sends the list. First-time pairing uses the eight-digit code shown on the receiving phone. For a manually entered address, the extension requests HTTP access to that host. Automatic discovery uses the optional `http://*/*` permission to look for gooz on a limited set of private network addresses.
+Opening **Receive following list** on Android starts a listener on the local network. Clicking **Send to phone** in the extension starts discovery using the optional `http://*/*` permission. The extension first tries the remembered address, then checks a limited set of private network addresses if needed. You can decline discovery and enter the phone address manually to grant access to that host alone.
+
+The dialog asks for the eight-digit code when the phone is new, the app has been reinstalled or the saved pairing has expired. It sends the list only after you select the send button. The extension remembers a new address or pairing only after receiving an authenticated import receipt.
 
 ## Request sequence
 
 | Request | Purpose |
 | --- | --- |
-| `GET /v1/hello` | Verify the service and protocol. Read the device ID, current session ID, salt and device name. |
-| `POST /v1/pair` | On first pairing, send the client ID encrypted with a temporary key. The receiver returns the persistent pairing key in an encrypted response. |
+| `GET /v1/hello` | Check the service and protocol. Read the device ID, current session ID, salt, device name and optional `pairCheck` capability. |
+| `POST /v1/check` | For a known device advertising `pairCheck`, exchange an encrypted UUID challenge and echo before sending any accounts. HTTP 401 prompts for a fresh code. Older receivers check the pairing on import. |
+| `POST /v1/pair` | To pair or renew a pairing, send the client ID encrypted with a temporary key. The receiver returns the persistent pairing key in an encrypted response. |
 | `POST /v1/import` | Send the list and a unique `transferId` using the persistent key. The receiver returns an import preview. |
 | `POST /v1/status` | Check the receipt for that `transferId`. A `pending` transfer is awaiting a decision on the phone. The final receipt is `saved` or `cancelled`. |
 
@@ -26,7 +29,7 @@ The account payload in `/v1/import` matches the following-list JSON format. Each
 Install the Android debug APK and its androidTest APK on a test device on the same LAN. Start the receiver test in one terminal.
 
 ```sh
-adb shell am instrument -w -e class app.gooz.android.LanDeviceTest -e goozLanHarness true app.gooz.android.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e class app.gooz.android.LanDeviceTest -e goozLanHarness true app.gooz.android.test/app.gooz.android.MapTestRunner
 ```
 
 In another terminal, set `GOOZ_ADB` to the adb executable and `GOOZ_DEVICE` to the device serial number. From the extension repository, run `node scripts/test-lan-device.mjs`. The script uses synthetic accounts to check pairing, confirmation, cancellation and repeat transfers. [Device test harness](../scripts/test-lan-device.mjs)
