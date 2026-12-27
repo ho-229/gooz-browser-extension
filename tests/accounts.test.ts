@@ -62,6 +62,20 @@ describe('X stable IDs from the API', () => {
   it('does not merge two known different IDs that reused the same handle', () => {
     expect(mergeAccounts([stable('123', 'artist')], [stable('456', 'artist')])).toHaveLength(2);
   });
+  it('leaves a saved link alone when multiple IDs claim the handle in either order', () => {
+    const link = parseProfile('https://x.com/artist', 'manual')!;
+    const rows = [stable('123', 'artist'), stable('456', 'artist')];
+    expect(mergeAccounts([link], rows)).toEqual([link, ...rows]);
+    expect(mergeAccounts([link], rows.reverse())).toEqual([link, ...rows]);
+  });
+  it('resolves the owner after a rename even if the link appeared first', () => {
+    const link = parseProfile('https://x.com/artist', 'manual')!;
+    const rows = mergeAccounts([stable('123', 'artist')], [link, stable('456', 'artist'), stable('123', 'other')]);
+    expect(rows).toMatchObject([
+      { key: 'x:id:123', handle: 'other', sources: ['api'] },
+      { key: 'x:id:456', handle: 'artist', sources: ['api', 'manual'] },
+    ]);
+  });
   it('does not downgrade an ID or duplicate it when DOM/manual import sees the same handle', () => {
     const result = mergeAccounts([stable('123', 'artist')], [parseProfile('https://x.com/artist', 'page')!]);
     expect(result).toHaveLength(1); expect(result[0]).toMatchObject({ key: 'x:id:123', platformUserId: '123', sources: ['api', 'page'] });

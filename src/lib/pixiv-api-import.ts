@@ -1,7 +1,7 @@
 import { t } from './i18n';
 import { waitUntil } from './wait';
 import { browser } from 'wxt/browser';
-import { mergeAccounts, type FollowedAccount } from './accounts';
+import { apiAccount, mergeAccounts } from './accounts';
 import { getPixivSource } from './source-tab';
 import { ACCOUNTS_STORAGE_KEY, readAccounts } from './storage';
 import { pixivApiPage, type PixivApiReply, type PixivScope } from './pixiv-api-page';
@@ -81,7 +81,7 @@ export async function importPixivFollowing(tabId: number | undefined, signal: Ab
       report('fetching');
       if (signal.aborted) break;
       const reply = await request('page', job.ownerId, job.scope, job.offset);
-      if (reply.kind === 'session' || reply.ownerId !== job.ownerId) throw new Error(t(messages['account-changed']));
+      if (reply.kind === 'profile' || reply.kind === 'session' || reply.ownerId !== job.ownerId) throw new Error(t(messages['account-changed']));
       if (reply.kind === 'rate-limit') {
         job = { ...job, nextRequestAt: Math.max(Date.now() + 1000, reply.waitUntil) };
         await browser.storage.local.set({ [key]: job }); report('rate-limit');
@@ -98,10 +98,7 @@ export async function importPixivFollowing(tabId: number | undefined, signal: Ab
       const nextScope = scopeEnd && job.scope === 'show' ? 'hide' : job.scope;
       const latest = await readAccounts();
       const now = new Date().toISOString();
-      const incoming: FollowedAccount[] = reply.users.map(user => ({ key: `pixiv:id:${user.id}`, platform: 'pixiv', platformUserId: user.id,
-        handle: null, displayName: user.name, ...(user.bio !== undefined ? { bio: user.bio } : {}),
-        ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
-        profileUrl: `https://www.pixiv.net/users/${user.id}`, firstSeenAt: now, lastSeenAt: now, sources: ['api'] }));
+      const incoming = reply.users.map(user => apiAccount('pixiv', user, now));
       const merged = mergeAccounts(latest.accounts, incoming);
       const next: PixivApiJob = { ...job, scope: repeated ? job.scope : nextScope,
         offset: repeated ? job.offset : scopeEnd ? 0 : job.offset + 100,

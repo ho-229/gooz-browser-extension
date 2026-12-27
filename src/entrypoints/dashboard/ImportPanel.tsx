@@ -1,19 +1,23 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { browser } from 'wxt/browser';
 import { t } from '../../lib/i18n';
 import { getImportSource } from '../../lib/source-tab';
-import { importPlatform, type Platform } from '../../lib/accounts';
+import { importPlatform, parseProfileLines, type FollowedAccount, type Platform } from '../../lib/accounts';
+import { pendingProfiles, type ProfileRequest } from '../../lib/profile-import';
 import Icon from './Icon';
 import type { useFollowingImport } from './useFollowingImport';
 import ApiImportControls from './ApiImportControls';
 
-interface Props {
+interface LinkProps {
+  disabled: boolean;
+  accounts: FollowedAccount[];
+  onImport: (request: ProfileRequest) => Promise<{ rejected: string; notice: string } | undefined>;
+}
+
+interface Props extends LinkProps {
   api: ReturnType<typeof useFollowingImport>;
   sourceTabId: number | undefined;
-  disabled: boolean;
-  count: number;
   exported?: 'phone' | 'file';
-  onImport: (draft: string) => Promise<string | undefined>;
   onSend: () => void;
   onExport: () => void;
 }
@@ -64,30 +68,51 @@ const sites = [
   { platform: 'pixiv', name: 'Pixiv', url: 'https://www.pixiv.net/', label: 'import.openPixiv' },
 ] as const;
 
-function ManualLinks({ disabled, onImport }: Pick<Props, 'disabled' | 'onImport'>) {
+function ManualLinks({ accounts, connected, disabled, onImport }: LinkProps & { connected: Platform | null }) {
   const links = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState('');
-  async function add() {
-    const rejected = await onImport(draft);
-    if (rejected === undefined) return;
-    setDraft(rejected);
-    if (!rejected && links.current) {
+  const [notice, setNotice] = useState('');
+  const [reading, setReading] = useState<AbortController>();
+  const pending = useMemo(() => sites.map(site => ({ ...site, count: pendingProfiles(accounts, site.platform).length }))
+    .filter(site => site.count), [accounts]);
+  const matches = useMemo(() => connected && parseProfileLines(draft).accounts.some(a => a.platform === connected), [draft, connected]);
+  async function add(input?: string) {
+    const controller = new AbortController();
+    setReading(controller);
+    setNotice('');
+    const result = await onImport({ draft: input, platform: connected, signal: controller.signal,
+      report: (done, total) => setNotice(t('profiles.reading', done, total)) });
+    setReading(undefined);
+    setNotice(result?.notice ?? '');
+    if (!result || input === undefined) return;
+    setDraft(result.rejected);
+    if (!result.rejected && links.current) {
       links.current.open = false;
       links.current.querySelector('summary')?.focus();
     }
   }
-  return <details ref={links} className="disclosure">
-    <summary>{t('import.links')}<Icon name="chevron-right" /></summary>
-    <p className="step-note" id="links-help">{t('import.linksHint')}</p>
-    <textarea className="my-2 block max-h-[280px] min-h-[88px] w-full resize-y rounded-control border border-line bg-field p-3 text-ui leading-[1.6] text-ink"
-      aria-label={t('import.links')} aria-describedby="links-help" rows={3} value={draft} onChange={event => setDraft(event.target.value)}
-      placeholder={'https://x.com/username\nhttps://www.pixiv.net/users/12345'} spellCheck={false} disabled={disabled} />
-    <button className="button secondary w-full" disabled={disabled || !draft.trim()} onClick={() => void add()}>{t('import.addLinks')}</button>
-  </details>;
+  return <>
+    <details ref={links} className="disclosure">
+      <summary>{t('import.links')}<Icon name="chevron-right" /></summary>
+      <p className="step-note" id="links-help">{t('import.linksHint')}</p>
+      <textarea className="my-2 block max-h-[280px] min-h-[88px] w-full resize-y rounded-control border border-line bg-field p-3 text-ui leading-[1.6] text-ink"
+        aria-label={t('import.links')} aria-describedby="links-help" rows={3} value={draft} onChange={event => setDraft(event.target.value)}
+        placeholder={'https://x.com/username\nhttps://www.pixiv.net/users/12345'} spellCheck={false} disabled={disabled} />
+      <button className="button secondary w-full whitespace-normal" disabled={disabled || !draft.trim()} onClick={() => void add(draft)}>
+        {matches ? t('profiles.add', connected === 'x' ? 'X' : 'Pixiv') : t('import.addLinks')}
+      </button>
+    </details>
+    {notice && <p className="step-note" role="status">{notice}</p>}
+    {reading ? <button className="link-button w-full" onClick={() => reading.abort()}>{t('import.pause')}</button>
+      : pending.map(site => connected === site.platform
+        ? <button className="button secondary mt-2 w-full whitespace-normal" key={site.platform} disabled={disabled} onClick={() => void add()}>{t('profiles.complete', site.name, site.count)}</button>
+        : <p className="step-note" key={site.platform}>{t('profiles.pending', site.name, site.count)}</p>)}
+  </>;
 }
 
 export default function ImportPanel(props: Props) {
-  const { api, count, disabled, exported } = props;
+  const { api, accounts, disabled, exported } = props;
+  const count = accounts.length;
   const connected = useSource(props.sourceTabId);
   const platform = api.running ? api.platform : connected;
   const label = platform === 'x' ? 'X' : 'Pixiv';
@@ -110,7 +135,7 @@ export default function ImportPanel(props: Props) {
         {!platform && !count && !api.status && <p className="step-note">{t('workflow.waiting')}</p>}
         {saved && !api.status && <p className="step-note">{t('workflow.saved', count)}</p>}
         <ApiImportControls api={api} platform={platform} disabled={disabled} current={current === 2} />
-        <ManualLinks disabled={disabled} onImport={props.onImport} />
+        <ManualLinks disabled={disabled} connected={connected} accounts={accounts} onImport={props.onImport} />
       </Step>
       <Step number={3} title={t('workflow.export')} current={current === 3} done={!!exported && !api.running}>
         <p role="status" className="step-note">{api.running ? t('workflow.afterImport')

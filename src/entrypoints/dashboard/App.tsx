@@ -2,7 +2,8 @@ import { notify } from '../../lib/notify';
 import { t, currentLanguage } from '../../lib/i18n';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { browser } from 'wxt/browser';
-import { EMPTY_STORE, mergeAccounts, parseProfileLines, type AccountStore, type FollowedAccount } from '../../lib/accounts';
+import { EMPTY_STORE, type AccountStore, type FollowedAccount } from '../../lib/accounts';
+import { importProfileLinks, type ProfileRequest } from '../../lib/profile-import';
 import { accountPage, GRID_CARD_HEIGHT, GRID_CARD_WIDTH, GRID_GAP } from '../../lib/grid-pagination';
 import { ACCOUNTS_STORAGE_KEY, readAccounts, writeAccounts } from '../../lib/storage';
 import { readSourceTabId } from '../../lib/launch';
@@ -54,21 +55,13 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  async function save(incoming: FollowedAccount[], suffix = '') {
-    const latest = await readAccounts();
-    const accounts = mergeAccounts(latest.accounts, incoming);
-    const next: AccountStore = { schemaVersion: 1, coverage: 'partial', accounts };
-    await writeAccounts(next); setStore(next);
-    void notify(t('accounts.added', accounts.length - latest.accounts.length, suffix));
-  }
-
-  function importLinks(draft: string) {
+  function importLinks(request: ProfileRequest) {
     return run(async () => {
-      const result = parseProfileLines(draft);
-      if (!result.accounts.length) throw new Error(t('accounts.invalidLinks'));
-      await save(result.accounts, result.rejected.length ? t('accounts.unrecognizedLines', result.rejected.length) : '');
+      const result = await importProfileLinks(sourceTabId, request);
+      setStore(result.store);
       api.addedLinks();
-      return result.rejected.join('\n');
+      void notify(result.notice || t('profiles.saved'));
+      return result;
     });
   }
 
@@ -140,7 +133,7 @@ export default function App() {
           </div>
         </section>
         <ImportPanel api={api} sourceTabId={sourceTabId} disabled={disabled} onImport={importLinks}
-          count={store.accounts.length} exported={lastExport?.store === store ? lastExport.method : undefined}
+          accounts={store.accounts} exported={lastExport?.store === store ? lastExport.method : undefined}
           onSend={() => setPhoneAccess(requestDiscoveryAccess())} onExport={exportAccounts} />
       </div>
     </main>

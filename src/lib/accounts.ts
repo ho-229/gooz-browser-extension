@@ -1,3 +1,6 @@
+import type { PixivApiUser } from './pixiv-api-page';
+import type { XApiUser } from './x-api-page';
+
 export type Platform = 'x' | 'pixiv';
 export type ImportSource = 'manual' | 'page' | 'api';
 export interface ProfilePost { id: string; text: string; createdAt?: string }
@@ -27,6 +30,18 @@ export interface AccountStore {
 }
 
 export const EMPTY_STORE: AccountStore = { schemaVersion: 1, coverage: 'partial', accounts: [] };
+
+export function apiAccount(platform: Platform, user: XApiUser | PixivApiUser, now: string): FollowedAccount {
+  const handle = 'handle' in user ? user.handle : null;
+  const profileUrl = platform === 'pixiv' ? `https://www.pixiv.net/users/${user.id}`
+    : handle ? `https://x.com/${handle}` : `https://x.com/i/user/${user.id}`;
+  return { key: `${platform}:id:${user.id}`, platform, platformUserId: user.id, handle, profileUrl,
+    ...(user.name !== undefined ? { displayName: user.name } : {}),
+    ...(user.bio !== undefined ? { bio: user.bio } : {}),
+    ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
+    ...('pinnedPosts' in user && user.pinnedPosts !== undefined ? { pinnedPosts: user.pinnedPosts } : {}),
+    firstSeenAt: now, lastSeenAt: now, sources: ['api'] };
+}
 const X_RESERVED = new Set(['home', 'explore', 'search', 'notifications', 'messages', 'settings', 'i', 'intent', 'compose', 'login', 'logout', 'signup', 'tos', 'privacy', 'about', 'help']);
 
 /** X handles are provisional identities, never pretend they are stable user IDs. */
@@ -65,58 +80,55 @@ export function parseProfileLines(text: string) {
   return { accounts, rejected };
 }
 
+function provenance(first: FollowedAccount, second: FollowedAccount) {
+  return {
+    firstSeenAt: Date.parse(first.firstSeenAt) < Date.parse(second.firstSeenAt) ? first.firstSeenAt : second.firstSeenAt,
+    lastSeenAt: Date.parse(first.lastSeenAt) > Date.parse(second.lastSeenAt) ? first.lastSeenAt : second.lastSeenAt,
+    sources: [...new Set([...first.sources, ...second.sources])],
+  };
+}
+
+function combine(previous: FollowedAccount, incoming: FollowedAccount): FollowedAccount {
+  const newer = Date.parse(incoming.lastSeenAt) >= Date.parse(previous.lastSeenAt);
+  const preferred = newer ? incoming : previous;
+  const fallback = newer ? previous : incoming;
+  const handle = preferred.handle ?? fallback.handle;
+  const name = preferred.displayName || fallback.displayName;
+  const bio = preferred.bio ?? fallback.bio;
+  const avatarUrl = preferred.avatarUrl || fallback.avatarUrl;
+  const pinnedPosts = preferred.pinnedPosts ?? fallback.pinnedPosts;
+  return {
+    ...preferred, ...provenance(previous, incoming), handle,
+    profileUrl: handle ? `https://x.com/${handle}` : preferred.profileUrl,
+    ...(name ? { displayName: name } : {}),
+    ...(typeof bio === 'string' ? { bio } : {}),
+    ...(avatarUrl ? { avatarUrl } : {}),
+    ...(pinnedPosts != null ? { pinnedPosts } : {}),
+  };
+}
+
 export function mergeAccounts(existing: FollowedAccount[], incoming: FollowedAccount[]): FollowedAccount[] {
   const records = new Map(existing.map(account => [account.key, account]));
-  const handles = new Map<string, Set<string>>();
-  const index = (account: FollowedAccount, remove = false) => {
-    if (account.platform !== 'x' || !account.handle) return;
-    const keys = handles.get(account.handle) ?? new Set<string>();
-    if (remove) keys.delete(account.key); else keys.add(account.key);
-    handles.set(account.handle, keys);
-  };
-  for (const account of existing) index(account);
-  const combine = (previous: FollowedAccount, account: FollowedAccount): FollowedAccount => {
-    const newer = Date.parse(account.lastSeenAt) >= Date.parse(previous.lastSeenAt);
-    const preferred = newer ? account : previous;
-    const fallback = newer ? previous : account;
-    const id = account.platformUserId ?? previous.platformUserId;
-    const handle = preferred.handle ?? fallback.handle;
-    const name = preferred.displayName || fallback.displayName;
-    const bio = preferred.bio ?? fallback.bio;
-    const avatarUrl = preferred.avatarUrl || fallback.avatarUrl;
-    const pinnedPosts = preferred.pinnedPosts ?? fallback.pinnedPosts;
-    return {
-      ...preferred, key: account.key, platformUserId: id, handle,
-      profileUrl: account.platform === 'pixiv' ? `https://www.pixiv.net/users/${id}`
-        : handle ? `https://x.com/${handle}` : `https://x.com/i/user/${id}`,
-      ...(name ? { displayName: name } : {}),
-      ...(typeof bio === 'string' ? { bio } : {}),
-      ...(avatarUrl ? { avatarUrl } : {}),
-      ...(pinnedPosts != null ? { pinnedPosts } : {}),
-      firstSeenAt: Date.parse(previous.firstSeenAt) < Date.parse(account.firstSeenAt) ? previous.firstSeenAt : account.firstSeenAt,
-      lastSeenAt: newer ? account.lastSeenAt : previous.lastSeenAt,
-      sources: [...new Set([...previous.sources, ...account.sources])],
-    };
-  };
+  const touched = new Set<string>();
   for (const account of incoming) {
-    let next = account;
-    if (account.platform === 'x' && account.platformUserId && account.handle) {
-      const placeholder = records.get(`x:handle:${account.handle}`);
-      if (placeholder && !placeholder.platformUserId) {
-        next = combine(placeholder, next);
-        records.delete(placeholder.key); index(placeholder, true);
-      }
-    } else if (account.platform === 'x' && account.handle && !account.platformUserId) {
-      const candidates = [...(handles.get(account.handle) ?? [])].map(key => records.get(key)!).filter(item => item.platformUserId);
-      if (candidates.length === 1) next = { ...account, ...candidates[0]!,
-        firstSeenAt: account.firstSeenAt, lastSeenAt: account.lastSeenAt, sources: account.sources };
-    }
-    const previous = records.get(next.key);
-    if (previous) {
-      next = combine(previous, next);
-      index(previous, true);
-    }
-    records.set(next.key, next); index(next);
+    const previous = records.get(account.key);
+    records.set(account.key, previous ? combine(previous, account) : account);
+    touched.add(account.key);
+  }
+
+  // A handle can be reused. Resolve placeholders only after all IDs and renames are known.
+  const owners = new Map<string, FollowedAccount | null>();
+  for (const account of records.values()) {
+    if (account.platform !== 'x' || !account.platformUserId || !account.handle) continue;
+    owners.set(account.handle, owners.has(account.handle) ? null : account);
+  }
+  for (const link of records.values()) {
+    if (link.platform !== 'x' || link.platformUserId || !link.handle) continue;
+    const owner = owners.get(link.handle);
+    if (!owner || (!touched.has(link.key) && !touched.has(owner.key))) continue;
+    records.delete(link.key);
+    const history = touched.has(link.key) ? provenance(owner, link) : provenance(link, owner);
+    records.set(owner.key, { ...owner, ...history });
   }
   return [...records.values()];
 }
