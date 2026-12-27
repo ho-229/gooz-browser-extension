@@ -8,6 +8,7 @@ import {
 } from '../../lib/lan-transfer';
 import { allowPhoneNetwork, requestDiscoveryAccess } from '../../lib/lan-permissions';
 import { readAccounts } from '../../lib/storage';
+import { waitUntil } from '../../lib/wait';
 import Icon from './Icon';
 
 const PAIR_KEY = 'gooz:phone:v1';
@@ -128,12 +129,8 @@ export default function PhoneTransfer({ access, onClose, onSaved }: Props) {
       while (receipt.status === 'pending') {
         setMessage(t('transfer.pending', receipt.added, receipt.updated));
         if (Date.now() > deadline) throw new Error(t('transfer.confirmationTimeout'));
-        await new Promise<void>((resolve, reject) => {
-          const cancel = () => { clearTimeout(timer); reject(new Error(t('transfer.stopped'))); };
-          const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, 1500);
-          signal.addEventListener('abort', cancel, { once: true });
-          if (signal.aborted) cancel();
-        });
+        await waitUntil(Date.now() + 1500, signal);
+        if (signal.aborted) return;
         receipt = await connection.status(id);
       }
       if (signal.aborted) return;

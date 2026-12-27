@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { waitUntil } from './wait';
 import { browser } from 'wxt/browser';
 import { mergeAccounts, type FollowedAccount } from './accounts';
 import { getPixivSource } from './source-tab';
@@ -39,14 +40,6 @@ function isJob(value: unknown, ownerId: string): value is PixivApiJob {
     && Number.isFinite(job.nextRequestAt) && job.nextRequestAt >= 0 && typeof job.complete === 'boolean' && typeof job.incomplete === 'boolean'
     && [job.seenIds, job.scopeIds].every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string' && /^[1-9]\d{0,24}$/.test(id)));
 }
-function waitUntil(time: number, signal: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    if (signal.aborted || time <= Date.now()) { resolve(); return; }
-    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
-    const timer = setTimeout(done, Math.min(time - Date.now(), 60_000));
-    signal.addEventListener('abort', done, { once: true });
-  });
-}
 export async function importPixivFollowing(tabId: number | undefined, signal: AbortSignal,
   onProgress: (progress: PixivApiProgress) => void, mode: ImportMode = 'resume'): Promise<PixivApiOutcome> {
   return navigator.locks.request('gooz:following-import', { ifAvailable: true }, async lock => {
@@ -83,7 +76,7 @@ export async function importPixivFollowing(tabId: number | undefined, signal: Ab
     await browser.storage.local.set({ [key]: job });
     let rateLimits = 0;
     while (!signal.aborted) {
-      while (!signal.aborted && Date.now() < job.nextRequestAt) await waitUntil(job.nextRequestAt, signal);
+      await waitUntil(job.nextRequestAt, signal);
       if (signal.aborted) break;
       report('fetching');
       if (signal.aborted) break;

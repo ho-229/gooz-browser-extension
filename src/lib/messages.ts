@@ -70,7 +70,6 @@ export const messages = {
   'transfer.sending': { en: "Sending {0} accounts…", zh: "正在发送 {0} 个账号…", ja: "{0} 件を送信中…" },
   'transfer.pending': { en: "Received on phone: {0} new, {1} updated. Confirm saving on your phone.", zh: "手机已收到：新增 {0} 个，更新 {1} 个。请在手机上确认保存。", ja: "受信済み：追加 {0} 件、更新 {1} 件。スマートフォンで保存を確認してください。" },
   'transfer.confirmationTimeout': { en: "Confirmation timed out. Check whether your phone saved the list.", zh: "等待确认已超时，请检查手机上的保存结果。", ja: "確認待ちがタイムアウトしました。スマートフォンで保存結果を確認してください。" },
-  'transfer.stopped': { en: "Stopped waiting.", zh: "已停止等待。", ja: "待機を停止しました。" },
   'transfer.saved': { en: "Saved on phone: {0} new, {1} updated, {2} accounts total.", zh: "手机已保存：新增 {0} 个，更新 {1} 个，共 {2} 个账号。", ja: "保存完了：追加 {0} 件、更新 {1} 件、合計 {2} 件。" },
   'transfer.cancelled': { en: "Cancelled on phone. This list was not saved.", zh: "手机已取消，本次名单没有保存。", ja: "スマートフォンでキャンセルされました。今回のリストは未保存です。" },
   'transfer.failed': { en: "Transfer did not finish. Check your phone.", zh: "发送未完成，请检查手机。", ja: "送信が完了しませんでした。スマートフォンを確認してください。" },

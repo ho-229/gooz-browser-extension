@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { waitUntil } from './wait';
 import { browser } from 'wxt/browser';
 import { mergeAccounts, type FollowedAccount } from './accounts';
 import { getXSource } from './source-tab';
@@ -63,14 +64,6 @@ function isJob(value: unknown, ownerId: string): value is XApiJob {
     && Number.isFinite(job.nextRequestAt) && job.nextRequestAt >= 0;
 }
 
-function waitUntil(time: number, signal: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    if (signal.aborted || time <= Date.now()) { resolve(); return; }
-    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
-    const timer = setTimeout(done, Math.min(time - Date.now(), 60_000));
-    signal.addEventListener('abort', done, { once: true });
-  });
-}
 
 /** One page at a time; closing the manager stops the loop. Checkpoints survive reopening. */
 export async function importXFollowing(tabId: number | undefined, signal: AbortSignal,
@@ -120,7 +113,7 @@ export async function importXFollowing(tabId: number | undefined, signal: AbortS
     await browser.storage.local.set({ [key]: job });
     let rateLimits = 0;
     while (!signal.aborted) {
-      while (!signal.aborted && Date.now() < job.nextRequestAt) await waitUntil(job.nextRequestAt, signal);
+      await waitUntil(job.nextRequestAt, signal);
       if (signal.aborted) break;
       const cursor = job.cursor!;
       report('fetching');
